@@ -5,9 +5,9 @@
   "home_url": "https://socgumsu.tilda.ws/",
   "home_label": "Сайт СоцГума",
   "firebase": {
-    "apiKey": "AIzaSyA3vyQC6uHWFaOeYab-OL4Q3G7BGgT7atw",
-    "authDomain": "socgum-catalog-sandbox.firebaseapp.com",
-    "projectId": "socgum-catalog-sandbox",
-    "appId": "1:228606252725:web:0f538d8c071d16085950fc"
+    "apiKey": "AIzaSyCS0zSTka8HwCdEyxNbA0mEmKCXbRbFjYc",
+    "authDomain": "socgum-catalog.firebaseapp.com",
+    "projectId": "socgum-catalog",
+    "appId": "1:891357176553:web:05bcee33020fb765e60678"
   }
 }
