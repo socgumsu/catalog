@@ -336,7 +336,7 @@
     var saved = { name: (draft && draft.n) || "", email: (draft && draft.e) || "" };
     var restored = !!(draft && (saved.name || saved.email));
     var passMemory = "";
-    var dirty = false;
+    var dirty = !!(saved.name || saved.email);   // восстановленный черновик тоже считаем введённым
     var confirmBar = null;
     var saveTimer = 0;
 
