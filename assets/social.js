@@ -326,66 +326,51 @@
     function busy(on) { buttons.forEach(function (b) { b.disabled = on; }); }
 
     function draw() {
-      clear(box);
-      if (window.SGSlow && window.SGSlow.done && state.ready) window.SGSlow.done();
-      if (!state.ready) { box.append(loadingState("Проверяем вход…")); return; }
-      if (!state.user) {
-        box.append(signInPrompt("Войдите, чтобы править каталог", "Правка каталога доступна администраторам сайта. Войти можно через Google или по e-mail."));
-        return;
+      clear(body); buttons = [];
+      var reg = mode === "register", reset = mode === "reset";
+      body.append(el("h2", { text: reset ? "Восстановление пароля" : reg ? "Регистрация" : "Вход" }));
+      if (!reset) {
+        var g = el("button", { type: "button", class: "btn btn-wide", text: "Продолжить с Google", onclick: function () { busy(true); finish(signInGoogle()); } });
+        buttons.push(g);
+        body.append(g, el("p", { class: "c-hint auth-or", text: "или по e-mail" }));
       }
-      if (!state.admin) {
-        box.append(emptyState("Правка каталога только для администраторов",
-          "Ваш аккаунт не отмечен как администратор. Если это ошибка — напишите тому, кто ведёт каталог.",
-          el("a", { class: "btn btn-s", href: ROOT + "account/", text: "В кабинет" })));
-        return;
-      }
-      if (A.dataErr) {
-        box.append(errorState("Не удалось загрузить каталог.", function () { A.dataErr = false; loadData().then(draw); }));
-        return;
-      }
-      if (!A.data) { box.append(loadingState("Загружаем каталог…")); loadData().then(draw); return; }
-
-      var head = el("div", { class: "adm-tools" });
-      var tabs = el("nav", { class: "adm-tabs", "aria-label": "Что правим" });
-      [["numbers", "Номера"], ["concerts", "Концерты"], ["people", "Люди"]].forEach(function (t) {
-        tabs.append(el("button", {
-          type: "button", class: "adm-tab" + (A.tab === t[0] ? " is-on" : ""), text: t[1],
-          onclick: function () {
-            if (A.tab === t[0]) return;
-            A.qBy[A.tab] = A.q;
-            A.tab = t[0];
-            A.cur = null;
-            A.q = A.qBy[A.tab] || "";
-            draw();
-          }
-        }));
-      });
-      var search = el("input", { class: "adm-in adm-search", type: "search", name: "catalog-search", placeholder: "Поиск по названию или ID", autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true", "aria-label": "Поиск по каталогу" });
-      search.value = A.q;
-      /* браузер (особенно с менеджером паролей) иногда сам подставляет почту в поиск —
-         вычищаем подстановку, чтобы поле не расходилось с состоянием. */
-      function scrubAutofill() {
-        if (!A.q && search.value) { search.value = ""; }
-      }
-      var born = Date.now(), typed = false;
-      setTimeout(scrubAutofill, 0);
-      setTimeout(scrubAutofill, 400);
-      search.addEventListener("focus", scrubAutofill);
-      search.addEventListener("keydown", function () { typed = true; });
-      search.addEventListener("paste", function () { typed = true; });
-      search.addEventListener("input", function () {
-        if (!typed && Date.now() - born < 800) { search.value = A.q || ""; return; }
-        A.q = search.value;
-        if (A.cur || !A.listHost) return;
-        clear(A.listHost);
-        A.listHost.append(renderList());
-      });
-      head.append(tabs, search);
-      box.append(head);
-      A.listHost = el("div", { class: "adm-list-host" });
-      A.listHost.append(A.cur ? renderForm() : renderList());
-      box.append(A.listHost);
-      box.append(renderOverview(), renderSubs(), renderReports(), renderAvatars(), renderQueue(), renderHistory(), renderSync());
+      var name = el("input", { class: "c-input", type: "text", autocomplete: "name", maxlength: "100", required: true, "aria-label": "Имя и фамилия" });
+      var email = el("input", { class: "c-input", type: "email", autocomplete: "email", required: true, "aria-label": "E-mail" });
+      var pass = el("input", { class: "c-input", type: "password", autocomplete: reg ? "new-password" : "current-password", minlength: "6", required: true, "aria-label": "Пароль" });
+      var submit = el("button", { type: "submit", class: "btn btn-wide", text: reset ? "Отправить письмо" : reg ? "Зарегистрироваться" : "Войти" });
+      buttons.push(submit);
+      var f = el("form", { class: "auth-form", onsubmit: function (ev) {
+        ev.preventDefault();
+        busy(true); note(body, "");
+        var em = email.value.trim();
+        if (reset) {
+          fb.a.sendPasswordResetEmail(fb.auth, em).then(function () { busy(false); note(body, "Если такой e-mail зарегистрирован, мы отправили на него письмо со ссылкой для нового пароля.", "ok"); },
+            function (e) { busy(false); note(body, authError(e), "err"); });
+        } else if (reg) {
+          var nm = name.value.trim().replace(/\s+/g, " ");
+          if (nm.length < 2) { busy(false); note(body, "Укажите имя и фамилию.", "err"); return; }
+          finish(fb.a.createUserWithEmailAndPassword(fb.auth, em, pass.value).then(function (cred) {
+            return fb.a.updateProfile(cred.user, { displayName: nm })
+              .then(function () { return cred.user.getIdToken(true); })   // имя попадает в токен, по нему работают правила
+              .then(function () { fb.a.sendEmailVerification(cred.user).catch(function () { }); return loadMe(cred.user, true); })
+              .then(refreshViews);
+          }));
+        } else {
+          finish(fb.a.signInWithEmailAndPassword(fb.auth, em, pass.value));
+        }
+      } },
+        reg && el("label", null, "Имя и фамилия", name),
+        reg && el("p", { class: "c-hint", text: "Так вас увидят в комментариях. Постановщикам лучше написать имя так же, как в таблице: тогда страница подтвердится сразу." }),
+        el("label", null, "E-mail", email),
+        !reset && el("label", null, "Пароль" + (reg ? " (не меньше 6 символов)" : ""), pass),
+        submit);
+      body.append(f);
+      var links = el("p", { class: "auth-links" });
+      if (mode !== "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Уже есть аккаунт: войти", onclick: function () { mode = "login"; draw(); } }));
+      if (mode !== "register") links.append(el("button", { type: "button", class: "linkbtn", text: "Зарегистрироваться", onclick: function () { mode = "register"; draw(); } }));
+      if (mode === "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Забыли пароль?", onclick: function () { mode = "reset"; draw(); } }));
+      body.append(links, el("button", { type: "button", class: "linkbtn auth-close", text: "Закрыть", onclick: function () { dlg.close(); } }));
+      note(body, "");
     }
     draw();
     if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", "");
