@@ -2725,7 +2725,7 @@
     function refresh() { cdrop("user:claims:" + uid); return load(true).then(draw); }
 
     /* «Это ваша страница?»: в каталоге нашёлся человек с таким же именем */
-    function matchCard(p, taken, ambiguous) {
+    function matchCard(p, taken, ambiguous, appealed) {
       var nums = numbersOfPerson(info, p.name);
       var patr = el("input", { class: "c-input", type: "text", maxlength: "40", "aria-label": "Отчество", placeholder: ambiguous ? "Отчество (в каталоге есть тёзки)" : "Отчество (по желанию)" });
       var card = el("section", { class: "match-card" },
@@ -2736,8 +2736,13 @@
       nums.slice(0, 4).forEach(function (n) { ul.append(pcard(n.id, [el("p", { class: "c-head" }, numLink(info, n.id)), el("p", { class: "c-hint", text: n.concert || "" })])); });
       card.append(ul);
       if (nums.length > 4) card.append(el("p", { class: "c-hint" }, el("a", { href: ROOT + "p/" + p.id + "/", text: "Все номера на странице" })));
+      var mine = !!taken && taken.uid === (state.user && state.user.uid);
       if (taken) {
-        card.append(el("p", { class: "msg", text: "На эту страницу уже подана заявка с другого аккаунта. Если вы не тот человек, нажмите «Нет, не моя»." }));
+        card.append(el("p", { class: "msg", text: mine
+          ? "Вы уже подали заявку на эту страницу — она ждёт подтверждения администратора."
+          : appealed
+            ? "Вы подали апелляцию: администратор проверит, кому принадлежит страница."
+            : "На эту страницу уже подана заявка с другого аккаунта. Если вы тот человек, подайте апелляцию — администратор разберётся. Если нет, нажмите «Нет, не моя»." }));
       } else {
         card.append(patr);
       }
@@ -2749,7 +2754,15 @@
         submitClaim(p.id, pt).then(function () { toast("Заявка отправлена администратору."); return refresh(); },
           function (e) { ev.target.disabled = false; note(card, e && e.code === "permission-denied" ? "Страница ещё не передана сервису. Попробуйте позже." : errText(e), "err"); });
       } }));
-      row.append(el("button", { type: "button", class: "btn btn-ghost", text: "Нет, не моя", onclick: function () { dismiss(p.id); card.remove(); } }));
+      if (taken && !mine && !appealed) row.append(el("button", { type: "button", class: "btn btn-ghost", text: "Подать апелляцию", onclick: function (ev) {
+        if (!confirm("Страница уже заявлена другим аккаунтом. Отправить администратору апелляцию?")) return;
+        ev.target.disabled = true;
+        submitAppeal(p.id).then(function () {
+          toast("Апелляция отправлена администратору.");
+          return refresh();
+        }, function (e) { ev.target.disabled = false; note(card, errText(e), "err"); });
+      } }));
+      if (!mine) row.append(el("button", { type: "button", class: "btn btn-ghost", text: "Нет, не моя", onclick: function () { dismiss(p.id); card.remove(); } }));
       card.append(row);
       if (!taken) card.append(el("p", { class: "c-hint", text: "После заявки страница будет «не подтверждена», пока её не проверит администратор." }));
       return card;
@@ -2760,7 +2773,13 @@
       Promise.all(ms.map(function (p) {
         return fb.f.getDoc(fdoc("claims/" + p.id)).then(function (d) { return d.exists() ? d.data() : null; }, function () { return null; });
       })).then(function (taken) {
-        ms.forEach(function (p, i) { host.append(matchCard(p, taken[i], ms.length > 1)); });
+        return Promise.all(ms.map(function (p) {
+          return fb.f.getDoc(fdoc("appeals/" + p.id)).then(function (d) {
+            return d.exists() && d.data().uid === (state.user && state.user.uid) ? d.data() : null;
+          }, function () { return null; });
+        })).then(function (appeals) {
+          ms.forEach(function (p, i) { host.append(matchCard(p, taken[i], ms.length > 1, appeals[i])); });
+        });
       });
     }
     function searchBox() {
@@ -2853,6 +2872,17 @@
     var u = state.user, nm = (u.displayName || "Без имени") + (patronymic ? " " + patronymic : "");
     return fb.f.setDoc(fdoc("claims/" + pid), { uid: u.uid, name: nm.slice(0, 100), status: "pending", createdAt: fb.f.serverTimestamp() })
       .then(function () { cdrop("admin:"); return loadMe(u, true); }).then(function () { drawAuth(); });
+  }
+  /* Апелляция: страница уже заявлена другим аккаунтом, человек считает, что она его. Администратор разбирает. */
+  function submitAppeal(pid) {
+    var u = state.user;
+    return fb.f.setDoc(fdoc("appeals/" + pid), {
+      uid: u.uid,
+      name: (u.displayName || "Без имени").slice(0, 100),
+      email: u.email || "",
+      status: "pending",
+      createdAt: fb.f.serverTimestamp()
+    }).then(function () { cdrop("user:claims:" + u.uid); });
   }
   function withdrawClaim(pid) {
     return fb.f.deleteDoc(fdoc("claims/" + pid)).then(function () { cdrop("admin:"); return loadMe(state.user, true); }).then(function () { drawAuth(); });
@@ -2966,7 +2996,7 @@
   function initAccount() {
     var box = document.getElementById("account");
     if (!box) return;
-    var names = {}, catalog = null, pending = [], approved = [], syncMsg = "", buzzMsg = "";
+    var names = {}, catalog = null, pending = [], approved = [], appeals = [], syncMsg = "", buzzMsg = "";
     var myProfiles = {};   // pid → профиль страницы, которой владеет этот аккаунт
 
     function loadMine() {
@@ -2987,10 +3017,21 @@
 
     function loadAdmin() {
       if (!state.admin) return Promise.resolve();
-      return fb.f.getDocs(fcol("claims")).then(function (s) {
-        pending = []; approved = [];
-        s.forEach(function (d) { var x = d.data(); x.id = d.id; (x.status === "pending" ? pending : approved).push(x); });
+      return Promise.all([
+        fb.f.getDocs(fcol("claims")),
+        fb.f.getDocs(fb.f.query(fcol("appeals"), fb.f.where("status", "==", "pending"))).catch(function () { return null; })
+      ]).then(function (r) {
+        pending = []; approved = []; appeals = [];
+        r[0].forEach(function (d) { var x = d.data(); x.id = d.id; (x.status === "pending" ? pending : approved).push(x); });
+        if (r[1]) r[1].forEach(function (d) { var x = d.data(); x.id = d.id; appeals.push(x); });
       }, function (e) { syncMsg = errText(e); });
+    }
+
+    /* Передать страницу тому, кто подал апелляцию: заявка переписывается на него и сразу подтверждается. */
+    function transferClaim(pid, appeal) {
+      return fb.f.updateDoc(fdoc("claims/" + pid), { uid: appeal.uid, name: appeal.name, status: "approved" })
+        .then(function () { return fb.f.deleteDoc(fdoc("appeals/" + pid)); })
+        .then(function () { cdrop("admin:"); cdrop("pub:claim:" + pid); return reload(); });
     }
 
     /* Список людей и номеров из catalog.json переносится в сервис: по нему правила узнают постановщиков. */
@@ -3122,6 +3163,26 @@
               el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () { fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } })));
           });
           box.append(pl);
+        }
+        box.append(el("h2", { text: "Спорные страницы" }));
+        if (!appeals.length) box.append(el("p", { class: "c-hint", text: "Апелляций нет. Апелляция появляется, когда человек считает, что страница принадлежит ему, хотя на неё уже подана заявка с другого аккаунта." }));
+        else {
+          var al0 = el("ul", { class: "acc-list" });
+          appeals.forEach(function (a) {
+            var owner = pending.concat(approved).filter(function (c) { return c.id === a.id; })[0];
+            al0.append(el("li", null, el("a", { href: ROOT + "p/" + a.id + "/", text: nameOf(a.id) }),
+              " ← апелляция «" + a.name + "»" + (a.email ? " (" + a.email + ")" : ""),
+              owner ? " · сейчас заявлена «" + owner.name + "»" : "",
+              el("br"),
+              el("button", { type: "button", class: "btn btn-s", text: "Передать страницу", onclick: function () {
+                if (!confirm("Передать «" + nameOf(a.id) + "» аккаунту «" + a.name + "»? Прежняя заявка будет заменена.")) return;
+                transferClaim(a.id, a).catch(function (e) { toast(errText(e)); });
+              } }), " ",
+              el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () {
+                fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(reload, function (e) { toast(errText(e)); });
+              } })));
+          });
+          box.append(al0);
         }
         box.append(el("h2", { text: "Подтверждённые страницы" }));
         if (!approved.length) box.append(el("p", { class: "c-hint", text: "Пока нет." }));

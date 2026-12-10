@@ -189,8 +189,32 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && exists(/databases/$(database)/documents/people/$(pid))
         && request.resource.data.status == 'pending';
+      // администратор подтверждает заявку (status) или передаёт страницу автору апелляции (uid, name)
       allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'uid', 'name'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.status in ['pending', 'approved'];
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // Апелляция: страница уже заявлена другим аккаунтом, а человек считает, что она его.
+    // Одна на страницу, разбирает администратор: передаёт заявку или отклоняет.
+    match /appeals/{pid} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'status', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/people/$(pid))
+        // апелляция имеет смысл, только если страница уже занята чужой заявкой
+        && exists(/databases/$(database)/documents/claims/$(pid))
+        && get(/databases/$(database)/documents/claims/$(pid)).data.uid != request.auth.uid;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['pending', 'approved', 'rejected'];
       allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
     }
 
