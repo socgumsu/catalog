@@ -1694,7 +1694,6 @@ body.has-cookie-bar .slow-note{bottom:104px}
 /* подвал */
 .site-foot{display:block;max-width:none;width:100%;margin:0;padding:0;border-top:1px solid var(--line);color:var(--ash);font-size:var(--fs-15)}
 .foot-center{max-width:760px;margin:0 auto;padding:clamp(30px,4.5vw,46px) var(--pad) 32px;text-align:center}
-.foot-lead{margin:0 auto 14px;max-width:46ch;color:var(--ash);font-size:var(--fs-15);line-height:1.55}
 .foot-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 16px;margin:0 0 14px;font-size:14px}
 .foot-links a{color:var(--ink);font-size:14px;text-decoration:none;border-bottom:1px solid transparent;padding-bottom:1px;transition:color .15s,border-color .15s}
 .foot-links a:hover,.foot-links a:focus-visible{color:var(--ember-hi);border-bottom-color:var(--ember)}
