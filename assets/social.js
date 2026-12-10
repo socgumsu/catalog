@@ -3977,10 +3977,11 @@
     function has(n, k) { return String(n[k] || "").trim() !== ""; }
     function missing(n) {
       var out = [];
+      var off = isOffstageDir(n.direction);
       if (!has(n, "collective")) out.push("нет коллектива");
       if (!has(n, "performers")) out.push("нет участников");
-      if (!has(n, "choreographers")) out.push("нет постановщиков");
-      if (!has(n, "start") && !has(n, "end")) out.push("нет времени");
+      if (!has(n, "choreographers")) out.push(off ? "нет замыкающих" : "нет постановщиков");
+      if (!off && !has(n, "start") && !has(n, "end")) out.push("нет времени");
       if (!has(n, "cover")) out.push("нет обложки");
       if (!has(n, "about")) out.push("нет описания");
       return out;
@@ -4198,10 +4199,13 @@
         b.addEventListener("click", function () {
           chosen = d; hidden.value = d;
           Array.prototype.forEach.call(box.querySelectorAll(".add-dir"), function (x) { x.classList.toggle("is-on", x === b); });
+          if (opts.onChange) opts.onChange(d);
+          hidden.dispatchEvent(new Event("change", { bubbles: true }));
         });
         box.append(b);
       });
       box.append(hidden);
+      if (opts.onChange) opts.onChange(chosen);
       return el("div", { class: "add-field add-field-wide" },
         el("span", { class: "add-label", text: "Направление" }),
         el("p", { class: "add-hint", text: team ? "Внесценические направления." : "Сначала сценические, ниже — внесценические." }),
@@ -4320,12 +4324,25 @@
         grid.append(field("Описание", area("about", "Чем занимается команда", 3), "Необязательно.", true));
         grid.append(field("Аватарка", input("cover", "ссылка на картинку"), "Только ссылка."));
       } else {
+        var labels = {
+          concert: "Концерт", direction: "Направление", title: "Название", collective: "Коллектив",
+          performers: "Участники", choreographers: "Постановщики", start: "Начало", end: "Конец",
+          start2: "Начало 2", end2: "Конец 2", links: "Ссылки", about: "Описание", cover: "Аватарка",
+        };
+        var chLabel = el("span", { class: "add-label", text: "Постановщики" });
+        var chArea = area("choreographers", "ФИО постановщиков", 2);
+        var syncRole = function (d) {
+          var off = isOffstageDir(d);
+          chLabel.textContent = off ? "Замыкающие" : "Постановщики";
+          chArea.placeholder = off ? "кто замыкает направление" : "ФИО постановщиков";
+          labels.choreographers = off ? "Замыкающие" : "Постановщики";
+        };
         grid.append(concertField("Номер привяжется к этому концерту."));
-        grid.append(dirField({}));
+        grid.append(dirField({ onChange: syncRole }));
         grid.append(field("Название номера", input("title", "Например: Ритм сердца")));
         grid.append(field("Коллектив", input("collective", "Например: Limerence"), "Сольный номер — оставьте пустым."));
         grid.append(field("Участники", area("performers", "Алиев Марат, Куницына Арина", 3), "Через запятую."));
-        grid.append(field("Постановщики", area("choreographers", "ФИО постановщиков", 2), "Через запятую."));
+        grid.append(el("label", { class: "add-field" }, chLabel, chArea, el("span", { class: "add-hint", text: "Через запятую." })));
         grid.append(field("Начало", input("start", "0:52:10", { mode: "numeric" }), "Время в записи концерта."));
         grid.append(field("Конец", input("end", "0:58:10", { mode: "numeric" })));
         grid.append(field("Начало 2", input("start2", "0:12:30", { mode: "numeric" }), "Если номер есть и во второй записи концерта."));
@@ -4338,11 +4355,7 @@
       form.append(sendSummary(form, team ? {
         concert: "Концерт", direction: "Направление", title: "Название", performers: "Участники",
         choreographers: "Замыкающие", about: "Описание", cover: "Аватарка",
-      } : {
-        concert: "Концерт", direction: "Направление", title: "Название", collective: "Коллектив",
-        performers: "Участники", choreographers: "Постановщики", start: "Начало", end: "Конец",
-        start2: "Начало 2", end2: "Конец 2", links: "Ссылки", about: "Описание", cover: "Аватарка",
-      }));
+      } : labels));
       form.append(consentRow());
       form.append(el("div", { class: "add-actions" },
         el("button", { type: "submit", class: "btn", text: "Отправить заявку" }),

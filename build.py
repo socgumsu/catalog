@@ -1043,7 +1043,11 @@ def compute_similar(numbers):
                 continue
             why = []
             if sh_ch:
-                why.append(("Тот же постановщик: " if len(sh_ch) == 1 else "Общие постановщики: ") + ", ".join(sh_ch[:3]))
+                if n["offstage"]:
+                    who = "Тот же замыкающий: " if len(sh_ch) == 1 else "Общие замыкающие: "
+                else:
+                    who = "Тот же постановщик: " if len(sh_ch) == 1 else "Общие постановщики: "
+                why.append(who + ", ".join(sh_ch[:3]))
             if sh_pf:
                 why.append("Общие участники: " + ", ".join(sh_pf[:2]) + (f" и ещё {len(sh_pf) - 2}" if len(sh_pf) > 2 else ""))
             if same_coll:
