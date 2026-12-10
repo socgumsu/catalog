@@ -278,6 +278,26 @@
   }
 
   /* ------------------------------------------------------------ вход: окно с двумя способами */
+  /* Черновик окна входа: имя и e-mail переживают случайное закрытие и перезагрузку вкладки.
+     Пароль не сохраняется никогда — он живёт только в памяти, пока окно открыто. */
+  var AUTH_DRAFT_KEY = "sg:auth-draft";
+  function readAuthDraft() {
+    try {
+      var raw = window.sessionStorage.getItem(AUTH_DRAFT_KEY);
+      var d = raw ? JSON.parse(raw) : null;
+      return d && typeof d === "object" ? d : null;
+    } catch (e) { return null; }
+  }
+  function saveAuthDraft(mode, name, email) {
+    try {
+      if (!name && !email) window.sessionStorage.removeItem(AUTH_DRAFT_KEY);
+      else window.sessionStorage.setItem(AUTH_DRAFT_KEY, JSON.stringify({ m: mode, n: name, e: email }));
+    } catch (e) { }
+  }
+  function clearAuthDraft() {
+    try { window.sessionStorage.removeItem(AUTH_DRAFT_KEY); } catch (e) { }
+  }
+
   function authError(e) {
     var c = e && e.code || "";
     var map = {
@@ -289,7 +309,12 @@
       "auth/weak-password": "Пароль слишком короткий: нужно не меньше 6 символов.",
       "auth/too-many-requests": "Слишком много попыток. Подождите немного и повторите.",
       "auth/network-request-failed": "Нет связи с сервисом. Проверьте интернет и повторите.",
-      "auth/popup-blocked": "Браузер заблокировал окно входа. Разрешите всплывающие окна для этого сайта и повторите."
+      "auth/popup-blocked": "Браузер заблокировал окно входа. Разрешите всплывающие окна для этого сайта и повторите.",
+      "auth/unauthorized-domain": "Вход с этого адреса запрещён в настройках Firebase. Администратору: добавьте домен сайта в Authentication → Settings → Authorized domains.",
+      "auth/operation-not-allowed": "Этот способ входа сейчас выключен. Попробуйте другой или напишите администратору.",
+      "auth/invalid-action-code": "Ссылка устарела или уже использована. Запросите новую.",
+      "auth/expired-action-code": "Ссылка устарела. Запросите новую.",
+      "auth/missing-email": "Укажите e-mail."
     };
     return map[c] || ("Не удалось войти: " + ((e && e.message) || c));
   }
@@ -305,16 +330,45 @@
     if (window.SGLegal && !window.SGLegal.ok()) { window.SGLegal.gate(signIn); return; }
     var old = document.getElementById("auth-dialog");
     if (old) old.remove();
-    var mode = "login";
+
+    var draft = readAuthDraft();
+    var mode = draft && (draft.m === "register" || draft.m === "reset") ? draft.m : "login";
+    var saved = { name: (draft && draft.n) || "", email: (draft && draft.e) || "" };
+    var restored = !!(draft && (saved.name || saved.email));
+    var passMemory = "";
+    var dirty = false;
+    var confirmBar = null;
+    var saveTimer = 0;
+
     var dlg = el("dialog", { id: "auth-dialog", class: "auth-dialog", "aria-label": "Вход на сайт" });
     var body = el("div", { class: "auth-body" });
     dlg.append(body);
-    dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
-    dlg.addEventListener("close", function () { dlg.remove(); });
     document.body.append(dlg);
 
-    function finish(p, msg) {
-      return p.then(function () { dlg.close(); }, function (e) {
+    function saveNow() { clearTimeout(saveTimer); saveAuthDraft(mode, saved.name, saved.email); }
+    function queueSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
+    function hideConfirm() { if (confirmBar) { confirmBar.remove(); confirmBar = null; } }
+    function closeDialog() { saveNow(); dlg.close(); }
+    /* Случайный клик по затемнению и Esc не выбрасывают введённое: спрашиваем и сохраняем черновик. */
+    function askClose() {
+      if (!dirty || confirmBar) { closeDialog(); return; }
+      var q = mode === "register" ? "Прервать регистрацию?" : mode === "reset" ? "Прервать восстановление пароля?" : "Закрыть окно входа?";
+      confirmBar = el("div", { class: "auth-confirm", role: "alertdialog", "aria-label": q },
+        el("p", { class: "auth-confirm-text", text: q + " Введённое сохранится — откроете окно снова и продолжите. Пароль придётся ввести заново." }),
+        el("div", { class: "auth-confirm-acts" },
+          el("button", { type: "button", class: "btn btn-s", text: "Продолжить", onclick: function () { hideConfirm(); } }),
+          el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Всё равно закрыть", onclick: closeDialog })));
+      dlg.append(confirmBar);
+      var stay = confirmBar.querySelector("button");
+      if (stay) stay.focus();
+    }
+
+    dlg.addEventListener("click", function (e) { if (e.target === dlg) askClose(); });
+    dlg.addEventListener("cancel", function (e) { e.preventDefault(); askClose(); });
+    dlg.addEventListener("close", function () { clearTimeout(saveTimer); hideConfirm(); dlg.remove(); });
+
+    function finish(p) {
+      return p.then(function () { clearAuthDraft(); dirty = false; dlg.close(); }, function (e) {
         var c = e && e.code || "";
         if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") return;
         console.warn("Вход не удался:", c, e && e.message);
@@ -326,29 +380,45 @@
     function busy(on) { buttons.forEach(function (b) { b.disabled = on; }); }
 
     function draw() {
+      hideConfirm();
       clear(body); buttons = [];
       var reg = mode === "register", reset = mode === "reset";
       body.append(el("h2", { text: reset ? "Восстановление пароля" : reg ? "Регистрация" : "Вход" }));
+      if (restored) { body.append(el("p", { class: "c-hint", text: "Черновик сохранён: можно продолжить с этого места." })); restored = false; }
       if (!reset) {
         var g = el("button", { type: "button", class: "btn btn-wide", text: "Продолжить с Google", onclick: function () { busy(true); finish(signInGoogle()); } });
         buttons.push(g);
         body.append(g, el("p", { class: "c-hint auth-or", text: "или по e-mail" }));
       }
-      var name = el("input", { class: "c-input", type: "text", autocomplete: "name", maxlength: "100", required: true, "aria-label": "Имя и фамилия" });
-      var email = el("input", { class: "c-input", type: "email", autocomplete: "email", required: true, "aria-label": "E-mail" });
+      var name = el("input", { class: "c-input", type: "text", autocomplete: "name", maxlength: "100", required: true, "aria-label": "Имя и фамилия", value: saved.name });
+      var email = el("input", { class: "c-input", type: "email", autocomplete: "email", required: true, "aria-label": "E-mail", value: saved.email });
       var pass = el("input", { class: "c-input", type: "password", autocomplete: reg ? "new-password" : "current-password", minlength: "6", required: true, "aria-label": "Пароль" });
+      pass.value = passMemory;
+      function sync(ev) {
+        dirty = true;
+        var t = ev.target;
+        if (t === name) saved.name = t.value;
+        else if (t === email) saved.email = t.value;
+        else if (t === pass) passMemory = t.value;
+        queueSave();
+      }
+      [name, email, pass].forEach(function (inp) { inp.addEventListener("input", sync); });
       var submit = el("button", { type: "submit", class: "btn btn-wide", text: reset ? "Отправить письмо" : reg ? "Зарегистрироваться" : "Войти" });
       buttons.push(submit);
       var f = el("form", { class: "auth-form", onsubmit: function (ev) {
         ev.preventDefault();
         busy(true); note(body, "");
         var em = email.value.trim();
+        saved.email = em;
+        if (name.value) saved.name = name.value;
+        queueSave();
         if (reset) {
           fb.a.sendPasswordResetEmail(fb.auth, em).then(function () { busy(false); note(body, "Если такой e-mail зарегистрирован, мы отправили на него письмо со ссылкой для нового пароля.", "ok"); },
             function (e) { busy(false); note(body, authError(e), "err"); });
         } else if (reg) {
           var nm = name.value.trim().replace(/\s+/g, " ");
           if (nm.length < 2) { busy(false); note(body, "Укажите имя и фамилию.", "err"); return; }
+          saved.name = nm;
           finish(fb.a.createUserWithEmailAndPassword(fb.auth, em, pass.value).then(function (cred) {
             return fb.a.updateProfile(cred.user, { displayName: nm })
               .then(function () { return cred.user.getIdToken(true); })   // имя попадает в токен, по нему работают правила
@@ -366,10 +436,13 @@
         submit);
       body.append(f);
       var links = el("p", { class: "auth-links" });
-      if (mode !== "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Уже есть аккаунт: войти", onclick: function () { mode = "login"; draw(); } }));
-      if (mode !== "register") links.append(el("button", { type: "button", class: "linkbtn", text: "Зарегистрироваться", onclick: function () { mode = "register"; draw(); } }));
-      if (mode === "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Забыли пароль?", onclick: function () { mode = "reset"; draw(); } }));
-      body.append(links, el("button", { type: "button", class: "linkbtn auth-close", text: "Закрыть", onclick: function () { dlg.close(); } }));
+      if (mode !== "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Уже есть аккаунт: войти", onclick: function () { saveNow(); mode = "login"; draw(); } }));
+      if (mode !== "register") links.append(el("button", { type: "button", class: "linkbtn", text: "Зарегистрироваться", onclick: function () { saveNow(); mode = "register"; draw(); } }));
+      if (mode === "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Забыли пароль?", onclick: function () { saveNow(); mode = "reset"; draw(); } }));
+      body.append(links, el("button", { type: "button", class: "linkbtn auth-close", text: "Закрыть", onclick: function () {
+        closeDialog();
+        if (saved.name || saved.email) toast("Черновик сохранён: имя и e-mail останутся в окне входа.");
+      } }));
       note(body, "");
     }
     draw();
