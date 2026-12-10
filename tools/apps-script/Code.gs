@@ -15,8 +15,8 @@
  * обновить страницу таблицы. Появится меню «Каталог».
  */
 
-var SITE_URL = 'https://maratizna.github.io/socgum-catalog/';
-var REPO = 'maratizna/socgum-catalog';
+var SITE_URL = 'https://socgumsu.github.io/catalog/';
+var REPO = 'socgumsu/catalog';
 var WORKFLOW_FILE = 'build.yml';
 var BRANCH = 'main';
 var RED = '#f8c9c9';

@@ -3369,7 +3369,7 @@
      Запускает GitHub Actions (workflow build.yml) с токеном из meta/sync. Нужна там, где
      правки должны попасть на сайт не сразу, а когда администратор сам нажмёт кнопку. */
   function ghDispatch() {
-    var repo = "maratizna/socgum-catalog";
+    var repo = "socgumsu/catalog";
     return fb.f.getDoc(fdoc("meta/sync")).then(function (s) {
       var pat = (s.exists() && s.data() && s.data().ghPat) || "";
       if (!pat) return "no-token";
@@ -4520,7 +4520,7 @@
   function initAdmin() {
     var box = document.getElementById("admin");
     if (!box) return;
-    var REPO = "maratizna/socgum-catalog";
+    var REPO = "socgumsu/catalog";
     var KIND = { numbers: "number", concerts: "concert", people: "person" };
     var A = { tab: "numbers", q: "", qBy: {}, open: {}, listHost: null, data: null, dataErr: false, cur: null, busy: false,
               meta: null, metaErr: false, queue: [], queueErr: false,
@@ -5162,7 +5162,7 @@
             });
           } })),
         msg,
-        el("p", { class: "adm-hint-text", text: "Где взять токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → новый токен с доступом к репозиторию socgum-catalog и правом Actions: Read and write." }));
+        el("p", { class: "adm-hint-text", text: "Где взять токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → новый токен с доступом к репозиторию catalog и правом Actions: Read and write." }));
       return f.root;
     }
 

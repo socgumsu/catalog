@@ -1622,7 +1622,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         admin_concerts.sort(key=lambda x: x["row"])
         admin_people.sort(key=lambda x: norm(x["name"]))
         write(TMP / "admin.json", json.dumps({
-            "generated": today, "sheet_id": os.environ.get("SHEET_ID", "").strip(), "repo": "maratizna/socgum-catalog",
+            "generated": today, "sheet_id": os.environ.get("SHEET_ID", "").strip(), "repo": "socgumsu/catalog",
             "numbers": admin_numbers, "concerts": admin_concerts, "people": admin_people,
             "directions": [d["name"] for d in sorted(directions.values(), key=lambda d: norm(d["name"]))],
         }, ensure_ascii=False, indent=1))
