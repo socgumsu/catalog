@@ -180,8 +180,15 @@
 
   /* ------------------------------------------------------------ загрузка SDK */
   var fb = null;          // { auth, db, a, f } после загрузки
-  var state = { user: null, admin: false, claims: {}, ready: false };
+  var state = { user: null, admin: false, role: null, perms: [], member: null, claims: {}, ready: false };
   var views = [];         // функции перерисовки страниц
+
+  /* Роли. Администратор может всё; редактор — только те права, что выдал администратор.
+     Права живут в одном месте: панель редакторов на /admin/ и правила Firestore знают те же четыре слова. */
+  var PERMS = { catalog: "каталог", submissions: "заявки", reports: "жалобы", photos: "фото" };
+  function can(perm) { return state.role === "admin" || (state.perms || []).indexOf(perm) >= 0; }
+  function isStaff() { return !!state.role; }
+  function roleLabel(role) { return role === "admin" ? "Администратор" : role === "editor" ? "Редактор" : ""; }
 
   function refreshViews() { views.forEach(function (v) { try { v(); } catch (e) { console.error(e); } }); }
 
@@ -472,16 +479,48 @@
   }
   function putUA(u) { cput("ua:" + u, { a: avatars[u] || "", n: nicks[u] || "", m: realNames[u] || "", l: userLinks[u] || {} }); }
 
+  /* Приглашение редактора: администратор пишет в invites/{e-mail}, а человек при входе сам
+     заводит себе запись admins/{uid} и стирает приглашение. Так права выдаются без консоли Firebase. */
+  function claimInvite(user) {
+    var email = (user && user.email ? user.email : "").toLowerCase();
+    if (!email) return Promise.resolve(null);
+    return fb.f.getDoc(fdoc("invites/" + email)).then(function (s) {
+      if (!s.exists()) return null;
+      var inv = s.data() || {};
+      if (inv.status && inv.status !== "pending") return null;
+      var perms = (inv.perms || []).filter(function (p) { return PERMS[p]; });
+      var name = String(user.displayName || inv.name || "").slice(0, 100);
+      return fb.f.setDoc(fdoc("admins/" + user.uid), {
+        role: "editor", email: email, name: name, perms: perms, addedAt: fb.f.serverTimestamp()
+      }).then(function () { return fb.f.deleteDoc(fdoc("invites/" + email)); })
+        .then(function () { return { role: "editor", perms: perms }; });
+    }, function () { return null; });
+  }
+  function applyMember(v) {
+    if (v === true) v = { role: "admin" };   // старый кэш хранил только «да/нет»
+    state.member = v || null;
+    state.role = v ? (v.role || "admin") : null;
+    state.admin = state.role === "admin";
+    state.perms = v && Array.isArray(v.perms) ? v.perms : [];
+  }
   function loadMe(user, fresh) {
-    state.user = user; state.admin = false; state.claims = {};
+    state.user = user; applyMember(null); state.claims = {};
     /* запоминаем, что человек входил: при следующем заходе кружок аватарки виден сразу, ещё до ответа сервиса */
     try { if (user) { window.localStorage.setItem("sg:signed", "1"); document.documentElement.setAttribute("data-signed", "1"); } else { window.localStorage.removeItem("sg:signed"); document.documentElement.removeAttribute("data-signed"); } } catch (e) { }
     if (!user) { state.ready = true; return Promise.resolve(); }
     var uid = user.uid;
     return Promise.all([
-      cached("me:" + uid + ":admin", TTL.me, fresh, function () {
-        return fb.f.getDoc(fdoc("admins/" + uid)).then(function (s) { return s.exists(); });
-      }).then(function (v) { state.admin = !!v; }, function () { }),
+      cached("me:" + uid + ":role", TTL.pub, fresh, function () {
+        return fb.f.getDoc(fdoc("admins/" + uid)).then(function (s) {
+          return s.exists() ? s.data() : claimInvite(user);
+        }).then(function (d) {
+          if (!d) return null;
+          return {
+            role: d.role === "editor" ? "editor" : "admin",
+            perms: (Array.isArray(d.perms) ? d.perms : []).filter(function (p) { return PERMS[p]; })
+          };
+        });
+      }).then(applyMember, function () { applyMember(null); }),
       cached("me:" + uid + ":claims", TTL.pub, fresh, function () {
         return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid))).then(function (s) {
           var o = {}; s.forEach(function (d) { o[d.id] = d.data(); }); return o;
@@ -822,11 +861,11 @@
     if (menuOpen) {
       var menu = el("div", { class: "user-menu", role: "menu", "aria-label": "Профиль" },
         el("div", { class: "um-head" }, avatarNode(uid, nm, "s"),
-          el("div", { class: "um-who" }, el("b", { text: nm }), state.admin ? el("span", { class: "c-hint", text: "Администратор" }) : null)),
+          el("div", { class: "um-who" }, el("b", { text: nm }), isStaff() ? el("span", { class: "c-hint", text: roleLabel(state.role) }) : null)),
         umItem(ownPageUrl(), "page", "Моя страница"),
         umItem(ROOT + "settings/", "gear", "Настройки профиля"));
       var admItem = null;
-      if (state.admin) { admItem = umItem(ROOT + "account/", "admin", "Кабинет администратора"); menu.append(admItem); }
+      if (isStaff()) { admItem = umItem(ROOT + "account/", "admin", state.admin ? "Кабинет администратора" : "Кабинет редактора"); menu.append(admItem); }
       slot.append(menu);
     }
     if (state.admin) {
@@ -3017,7 +3056,7 @@
         box.append(signInPrompt("Войдите, чтобы вести свою страницу"));
         return;
       }
-      box.append(el("p", { class: "lead", text: myName() + (state.admin ? ". Вы администратор." : "") }));
+      box.append(el("p", { class: "lead", text: myName() + (isStaff() ? ". Вы " + roleLabel(state.role).toLowerCase() + "." : "") }));
       box.append(avatarBox());
       var nameIn = el("input", { class: "c-input", type: "text", maxlength: "40", "aria-label": "Имя в комментариях" });
       nameIn.value = myName();
@@ -3059,13 +3098,20 @@
         });
         box.append(ul);
       }
-      if (state.admin) {
+      if (isStaff()) {
+        var myRights = [];
+        if (can("catalog")) myRights.push("правка каталога");
+        if (can("submissions")) myRights.push("заявки с сайта");
+        if (can("reports")) myRights.push("жалобы на комментарии");
+        if (can("photos")) myRights.push("проверка фото");
         box.append(el("div", { class: "adm-entry" },
-          el("div", { class: "adm-entry-t" }, "Администратор"),
-          el("p", { class: "c-hint", text: "Правка номеров и концертов прямо в таблице каталога: изменения уходят в Google Таблицу, потом сайт пересобирается." }),
+          el("div", { class: "adm-entry-t" }, roleLabel(state.role)),
+          el("p", { class: "c-hint", text: myRights.length ? "Ваши права: " + myRights.join(", ") + ". Всё это — в кабинете." : "Права пока не выданы. Попросите администратора отметить нужные." }),
           el("div", { class: "c-row" },
-            el("a", { class: "btn btn-s", href: ROOT + "admin/", text: "Правка каталога" }),
-            el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/", text: "Добавить номер или концерт" }))));
+            el("a", { class: "btn btn-s", href: ROOT + "admin/", text: "Кабинет" }),
+            can("catalog") ? el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/", text: "Добавить номер или концерт" }) : null)));
+      }
+      if (state.admin) {
         box.append(el("h2", { text: "Заявки на подтверждение" }));
         if (!pending.length) box.append(el("p", { class: "c-hint", text: "Новых заявок нет." }));
         else {
@@ -3107,7 +3153,7 @@
     }
     function reload() { loadMe(state.user, true).then(loadAdmin).then(loadMine).then(draw); }
     views.push(function () {
-      if (state.ready && state.user && !state.admin) { location.replace(ownPageUrl()); return; }   // у обычных пользователей кабинет заменила собственная страница
+      if (state.ready && state.user && !isStaff()) { location.replace(ownPageUrl()); return; }   // у обычных пользователей кабинет заменила собственная страница
       draw();
       loadMine().then(draw);
       loadCatalog().then(function () {
@@ -3363,7 +3409,7 @@
           el("button", { type: "button", class: "linkbtn", text: "Отправить письмо ещё раз", onclick: function (ev) {
             fb.a.sendEmailVerification(u).then(function () { ev.target.textContent = "Письмо отправлено"; }, function (e) { toast(errText(e)); }); } }));
       }
-      if (state.admin) out.append(el("a", { class: "btn btn-ghost", href: ROOT + "account/", text: "Кабинет администратора" }));
+      if (isStaff()) out.append(el("a", { class: "btn btn-ghost", href: ROOT + "account/", text: state.admin ? "Кабинет администратора" : "Кабинет редактора" }));
       out.append(el("button", { type: "button", class: "btn btn-out", text: "Выйти из профиля", onclick: function () { signOut().then(function () { location.href = ROOT || "./"; }); } }));
       return out;
     }
@@ -3455,7 +3501,7 @@
     var bar = el("div", { class: "ed-bar", hidden: true });
     mainEl.insertBefore(bar, mainEl.querySelector(".num-actions") || null);
 
-    function adminOn() { return !!(state.ready && state.user && state.admin); }
+    function adminOn() { return !!(state.ready && state.user && can("catalog")); }
     function toggleAddLink() {
       var a = document.getElementById("num-add");
       if (a) a.hidden = adminOn();
@@ -3889,7 +3935,7 @@
         authorLinks: who.links,
         uid: state.user.uid, createdAt: fb.f.serverTimestamp()
       };
-      if (state.admin) {
+      if (can("submissions")) {
         doc.status = "approved";
         doc.approvedBy = state.user.uid;
         doc.approvedAt = fb.f.serverTimestamp();
@@ -3899,9 +3945,9 @@
       return doc;
     }
     function afterSubmitMsg() {
-      return state.admin
-        ? "Принято автоматически: вы администратор. Нажмите «Собрать сайт сейчас» в кабинете — изменения появятся на сайте."
-        : "Заявка отправлена. Администратор проверит её и обновит сайт.";
+      if (state.admin) return "Принято автоматически: вы администратор. Нажмите «Собрать сайт сейчас» в кабинете — изменения появятся на сайте.";
+      if (can("submissions")) return "Принято автоматически: у вас есть право принимать заявки. Сайт пересоберётся сам в течение 10 минут.";
+      return "Заявка отправлена. Администратор проверит её и обновит сайт.";
     }
 
     /* «Что отправится»: живёт под формой и показывает, какие поля уйдут в заявку */
@@ -4582,7 +4628,8 @@
     var KIND = { numbers: "number", concerts: "concert", people: "person" };
     var A = { tab: "numbers", q: "", qBy: {}, open: {}, listHost: null, data: null, dataErr: false, cur: null, busy: false,
               meta: null, metaErr: false, queue: [], queueErr: false,
-              subs: [], subsErr: false, subsBusy: false, reports: [], reportsErr: false, userPhotos: [], photosErr: false };
+              subs: [], subsErr: false, subsBusy: false, reports: [], reportsErr: false, userPhotos: [], photosErr: false,
+              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false };
 
     /* свернуть/развернуть секцию админки, сохраняя состояние между перерисовками */
     function foldSection(id, title, opts) {
@@ -4764,7 +4811,16 @@
       });
       return f.root;
     }
-    function reload() { return Promise.all([loadMeta(), loadQueue(), loadSubs(), loadReports(), loadAvatarList()]).then(draw); }
+    /* Редактор читает только разделы, на которые у него есть права: иначе правила базы вернут отказ. */
+    function reload() {
+      var jobs = [];
+      if (state.admin) jobs.push(loadMeta(), loadEditors());
+      if (can("catalog")) jobs.push(loadQueue());
+      if (can("submissions")) jobs.push(loadSubs());
+      if (can("reports")) jobs.push(loadReports());
+      if (can("photos")) jobs.push(loadAvatarList());
+      return Promise.all(jobs).then(draw);
+    }
 
     /* Фото пользователей: новые фото приходят со статусом pending и ждут проверки.
        approved — видно на сайте, rejected — скрыто, у человека растёт счётчик отклонений. */
@@ -4851,6 +4907,146 @@
       if (pend.length) f.body.append(avatarGroupBox("Ждут проверки", pend, "pending"));
       if (rej.length) f.body.append(avatarGroupBox("Отклонены", rej, "rejected"));
       f.body.append(avatarGroupBox("Одобрены", appr, "approved"));
+      return f.root;
+    }
+
+    /* ------------------------------------------------ редакторы
+       Администратор выдаёт права по e-mail. Приглашённый входит тем же адресом —
+       загрузка профиля сама превращает приглашение в запись admins со списком прав. */
+    var PERM_LIST = [
+      { k: "catalog", t: "Каталог", h: "правит номера, концерты и людей; правки уходят в Google Таблицу" },
+      { k: "submissions", t: "Заявки", h: "принимает и отклоняет заявки с сайта" },
+      { k: "reports", t: "Жалобы", h: "разбирает жалобы и скрывает комментарии" },
+      { k: "photos", t: "Фото", h: "одобряет и отклоняет фото пользователей" }
+    ];
+    function permText(p) {
+      for (var i = 0; i < PERM_LIST.length; i++) if (PERM_LIST[i].k === p) return PERM_LIST[i].t;
+      return p;
+    }
+    function permChips(perms, all) {
+      var box = el("span", { class: "adm-perms" });
+      var list = all ? PERM_LIST.map(function (p) { return p.k; }) : (perms || []);
+      if (!list.length) box.append(el("span", { class: "c-hint", text: "без прав" }));
+      list.forEach(function (p) { box.append(el("span", { class: "adm-chip", text: permText(p) })); });
+      return box;
+    }
+    function permPicker(cur) {
+      var wrap = el("div", { class: "adm-perm-pick" });
+      var boxes = {};
+      PERM_LIST.forEach(function (p) {
+        var inp = el("input", { type: "checkbox", value: p.k });
+        inp.checked = (cur || []).indexOf(p.k) >= 0;
+        boxes[p.k] = inp;
+        wrap.append(el("label", { class: "adm-perm" }, inp,
+          el("span", null, el("b", { text: p.t }), el("span", { class: "c-hint", text: " — " + p.h }))));
+      });
+      return { root: wrap, get: function () { return PERM_LIST.map(function (p) { return p.k; }).filter(function (k) { return boxes[k].checked; }); } };
+    }
+    function loadEditors() {
+      A.editorsErr = false;
+      return Promise.all([fb.f.getDocs(fcol("admins")), fb.f.getDocs(fcol("invites"))]).then(function (res) {
+        A.editors = []; A.invites = [];
+        res[0].forEach(function (d) {
+          var v = d.data() || {}; v.uid = d.id;
+          A.editors.push(v);
+        });
+        res[1].forEach(function (d) {
+          var v = d.data() || {}; v.email = d.id;
+          A.invites.push(v);
+        });
+        A.editors.sort(function (a, b) {
+          var da = (a.role || "admin") === "admin" ? 0 : 1, db = (b.role || "admin") === "admin" ? 0 : 1;
+          if (da !== db) return da - db;
+          return String(a.name || a.email || "").localeCompare(String(b.name || b.email || ""), "ru");
+        });
+      }, function (e) { A.editorsErr = true; console.error(e); });
+    }
+    function renderEditors() {
+      var f = foldSection("editors", "Редакторы", { open: false, count: (A.editors || []).length });
+      f.body.append(el("p", { class: "adm-hint-text", text: "Редактор входит на сайт своим аккаунтом и видит только отмеченные разделы. Права можно менять и отзывать в любой момент — они применятся в течение десяти минут." }));
+      if (A.editorsErr) { f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать список редакторов. Проверьте права и правила базы." })); return f.root; }
+
+      var mail = el("input", { class: "adm-in", type: "email", placeholder: "почта редактора", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+      var pick = permPicker(["catalog"]);
+      var msg = el("p", { class: "msg", role: "status", hidden: true });
+      var inviteBtn = el("button", { type: "button", class: "btn adm-save", text: "Пригласить" });
+      inviteBtn.addEventListener("click", function () {
+        if (A.editorsBusy) return;
+        msg.hidden = true;
+        var email = mail.value.trim().toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.hidden = false; msg.textContent = "Проверьте адрес почты."; return; }
+        var perms = pick.get();
+        if (!perms.length) { msg.hidden = false; msg.textContent = "Отметьте хотя бы одно право."; return; }
+        var busy = (A.editors || []).some(function (x) { return (x.email || "").toLowerCase() === email; });
+        if (busy) { msg.hidden = false; msg.textContent = "Этот адрес уже есть в списке."; return; }
+        A.editorsBusy = true; inviteBtn.disabled = true;
+        msg.hidden = false; msg.textContent = "Приглашаем…";
+        fb.f.setDoc(fdoc("invites/" + email), {
+          email: email, role: "editor", perms: perms,
+          invitedBy: state.user.uid, invitedByName: myName(),
+          createdAt: fb.f.serverTimestamp(), status: "pending"
+        }).then(function () {
+          A.editorsBusy = false; inviteBtn.disabled = false; mail.value = "";
+          toast("Приглашение готово. Человеку нужно войти на сайт этой почтой — права включатся сами.");
+          return reload();
+        }, function (e) {
+          A.editorsBusy = false; inviteBtn.disabled = false;
+          msg.textContent = isDenied(e) ? "Нет прав на приглашение. Проверьте правила базы." : errText(e);
+        });
+      });
+      f.body.append(el("div", { class: "adm-invite" },
+        el("h3", { class: "adm-sub-t", text: "Пригласить редактора" }),
+        el("div", { class: "adm-row" }, mail, inviteBtn),
+        pick.root,
+        el("p", { class: "c-hint", text: "Человек должен войти на сайт тем же e-mail (Google или пароль) — роль включится автоматически. Ссылку отправьте ему сами." }),
+        msg));
+
+      var list = el("div", { class: "adm-eds" });
+      (A.editors || []).forEach(function (ed) {
+        var isEd = (ed.role || "admin") !== "admin";
+        var row = el("div", { class: "adm-ed" },
+          el("div", { class: "adm-ed-who" },
+            el("b", { text: ed.name || ed.email || ed.uid }),
+            el("span", { class: "c-hint", text: [ed.email || "", isEd ? "редактор" : "администратор"].filter(Boolean).join(" · ") }),
+            permChips(ed.perms, !isEd)));
+        if (isEd) {
+          var pick2 = permPicker(ed.perms || []);
+          var saveBtn = el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Сохранить права" });
+          saveBtn.addEventListener("click", function () {
+            var next = pick2.get();
+            if (!next.length) { toast("Оставьте хотя бы одно право или уберите доступ."); return; }
+            saveBtn.disabled = true;
+            fb.f.updateDoc(fdoc("admins/" + ed.uid), { perms: next }).then(function () {
+              toast("Права обновлены."); return reload();
+            }, function (e) { saveBtn.disabled = false; toast(isDenied(e) ? "Нет прав на это действие." : errText(e)); });
+          });
+          var delBtn = el("button", { type: "button", class: "linkbtn", text: "Убрать доступ", onclick: function () {
+            if (!confirm("Снять права с «" + (ed.name || ed.email) + "»?")) return;
+            fb.f.deleteDoc(fdoc("admins/" + ed.uid)).then(function () { toast("Доступ снят."); return reload(); }, function (e) { toast(errText(e)); });
+          } });
+          row.append(el("details", { class: "adm-ed-edit" }, el("summary", { text: "Права и доступ" }), pick2.root,
+            el("div", { class: "adm-admin-actions" }, saveBtn, delBtn)));
+        }
+        list.append(row);
+      });
+      if (!(A.editors || []).length) list.append(el("p", { class: "c-hint", text: "Кроме вас — никого." }));
+      f.body.append(list);
+
+      if ((A.invites || []).length) {
+        var inv = el("div", { class: "adm-eds" });
+        inv.append(el("h3", { class: "adm-sub-t", text: "Ждут входа" }));
+        A.invites.forEach(function (x) {
+          inv.append(el("div", { class: "adm-ed" },
+            el("div", { class: "adm-ed-who" },
+              el("b", { text: x.email }),
+              el("span", { class: "c-hint", text: "приглашение отправлено" }),
+              permChips(x.perms)),
+            el("button", { type: "button", class: "linkbtn", text: "Отменить", onclick: function () {
+              fb.f.deleteDoc(fdoc("invites/" + x.email)).then(function () { toast("Приглашение отменено."); return reload(); }, function (e) { toast(errText(e)); });
+            } })));
+        });
+        f.body.append(inv);
+      }
       return f.root;
     }
 
@@ -5017,20 +5213,19 @@
     }
 
     function renderOverview() {
-      var subsNew = (A.subs || []).filter(function (s) { return s.status === "new"; }).length;
-      var qNew = (A.queue || []).filter(function (q) { return q.status === "new"; }).length;
-      var repNew = (A.reports || []).filter(function (r) { return r.status === "new"; }).length;
-      var phNew = (A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length;
       var f = foldSection("overview", "Сводка", { open: true });
       function cell(n, t, note) {
         return el("div", { class: "adm-ov-box" }, el("b", { class: "adm-ov-n", text: String(n) }), el("span", { class: "adm-ov-t", text: t }), el("span", { class: "c-hint", text: note || "" }));
       }
-      f.body.append(el("div", { class: "adm-ov" },
-        cell(subsNew, "новые заявки", "ждут проверки"),
-        cell(qNew, "правки в очереди", "уйдут при сборке"),
-        cell(repNew, "жалобы", "на разбор"),
-        cell(phNew, "фото на проверке", "оранжевые ниже")));
-      f.body.append(el("p", { class: "c-hint", text: "Правки и заявки применяются кнопкой «Собрать сайт сейчас»." }));
+      var cells = [];
+      if (can("submissions")) cells.push(cell((A.subs || []).filter(function (s) { return s.status === "new"; }).length, "новые заявки", "ждут проверки"));
+      if (can("catalog")) cells.push(cell((A.queue || []).filter(function (q) { return q.status === "new"; }).length, "правки в очереди", "уйдут при сборке"));
+      if (can("reports")) cells.push(cell((A.reports || []).filter(function (r) { return r.status === "new"; }).length, "жалобы", "на разбор"));
+      if (can("photos")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "оранжевые ниже"));
+      var ov = el("div", { class: "adm-ov" });
+      cells.forEach(function (c) { ov.append(c); });
+      f.body.append(ov);
+      f.body.append(el("p", { class: "c-hint", text: state.admin ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас»." : "Правки и заявки применяются сборкой сайта — она запускается сама в течение десяти минут." }));
       return f.root;
     }
 
@@ -5232,12 +5427,20 @@
         box.append(signInPrompt("Войдите, чтобы править каталог", "Правка каталога доступна администраторам сайта. Войти можно через Google или по e-mail."));
         return;
       }
-      if (!state.admin) {
-        box.append(emptyState("Правка каталога только для администраторов",
-          "Ваш аккаунт не отмечен как администратор. Если это ошибка — напишите тому, кто ведёт каталог.",
+      if (!isStaff()) {
+        /* свежий вход по приглашению: если роль ещё не подтянулась, перечитываем её один раз */
+        if (state.user && !A.roleChecked) {
+          A.roleChecked = true;
+          box.append(loadingState("Проверяем доступ…"));
+          loadMe(state.user, true).then(refreshViews);
+          return;
+        }
+        box.append(emptyState("Кабинет только для администраторов и редакторов",
+          "Ваш аккаунт не отмечен как администратор или редактор. Если вам выдавали права — войдите той почтой, на которую пришло приглашение, или напишите тому, кто ведёт каталог.",
           el("a", { class: "btn btn-s", href: ROOT + "account/", text: "В кабинет" })));
         return;
       }
+      if (can("catalog")) {
       if (A.dataErr) {
         box.append(errorState("Не удалось загрузить каталог.", function () { A.dataErr = false; loadData().then(draw); }));
         return;
@@ -5273,7 +5476,15 @@
         listFold.body.append(slotEl);
         box.append(listFold.root);
       }
-      box.append(renderOverview(), renderSubs(), renderReports(), renderAvatars(), renderQueue(), renderHistory(), renderSync());
+      }
+      /* каждый видит только свои разделы: права приходят из admins/{uid}.perms */
+      var parts = [renderOverview()];
+      if (can("submissions")) parts.push(renderSubs());
+      if (can("reports")) parts.push(renderReports());
+      if (can("photos")) parts.push(renderAvatars());
+      if (can("catalog")) parts.push(renderQueue(), renderHistory());
+      if (state.admin) parts.push(renderEditors(), renderSync());
+      box.append.apply(box, parts);
     }
 
     views.push(draw);

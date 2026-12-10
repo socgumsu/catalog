@@ -6,7 +6,15 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
-    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    // Роли: admins/{uid} = {role: 'admin'|'editor', perms: [...]}. Нет поля role — значит старый администратор.
+    function staffDoc() { return /databases/$(database)/documents/admins/$(request.auth.uid); }
+    function isStaff() { return signedIn() && exists(staffDoc()); }
+    function roleOf() { return isStaff() ? get(staffDoc()).data.get('role', 'admin') : ''; }
+    function isAdmin() { return isStaff() && roleOf() == 'admin'; }
+    function permsOf() { return isStaff() ? get(staffDoc()).data.get('perms', []) : []; }
+    // Права редактора: catalog — правки каталога, submissions — заявки, reports — жалобы, photos — фото.
+    function can(perm) { return isAdmin() || (isStaff() && perm in permsOf()); }
+    function myEmail() { return request.auth.token.get('email', '').lower(); }
     // аккаунт — подтверждённый владелец страницы человека
     function owns(pid) {
       return signedIn()
@@ -36,10 +44,50 @@ service cloud.firestore {
         && cid == dayStamp() + '_' + request.auth.uid + '_' + string(cnt);
     }
 
-    // Администраторы: запись только из консоли Firebase. Каждый видит только свою запись.
+    // Администраторы и редакторы. Каждый читает свою запись; администратор видит всех и выдаёт права.
+    // Редактор заводит себе запись сам — только по приглашению на свою почту (invites/{e-mail}).
     match /admins/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow write: if false;
+      function invitePath() { return /databases/$(database)/documents/invites/$(myEmail()); }
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn()
+        && uid == request.auth.uid
+        && myEmail() != ''
+        && request.resource.data.keys().hasOnly(['role', 'email', 'name', 'perms', 'addedAt'])
+        && request.resource.data.role == 'editor'
+        && request.resource.data.email is string
+        && request.resource.data.email.lower() == myEmail()
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.addedAt == request.time
+        && request.resource.data.perms is list && request.resource.data.perms.size() <= 8
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && exists(invitePath())
+        && get(invitePath()).data.status == 'pending'
+        // выдать себе можно только то, что выдал администратор в приглашении
+        && get(invitePath()).data.perms.toSet().difference(request.resource.data.perms.toSet()).size() == 0;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['perms', 'role', 'name', 'email'])
+        && request.resource.data.perms is list && request.resource.data.perms.size() <= 8
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && request.resource.data.get('role', 'admin') in ['admin', 'editor'];
+      allow delete: if isAdmin();
+    }
+
+    // Приглашение редактора: администратор пишет документ с id = почта, человек при входе
+    // сам заводит admins/{uid} по нему и стирает приглашение.
+    match /invites/{email} {
+      allow read: if isAdmin() || (signedIn() && myEmail() != '' && myEmail() == email);
+      allow create: if isAdmin()
+        && email == email.lower()
+        && request.resource.data.keys().hasOnly(['email', 'role', 'perms', 'invitedBy', 'invitedByName', 'createdAt', 'status'])
+        && request.resource.data.email == email
+        && request.resource.data.role == 'editor'
+        && request.resource.data.perms is list && request.resource.data.perms.size() >= 1 && request.resource.data.perms.size() <= 8
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && request.resource.data.invitedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (signedIn() && myEmail() != '' && myEmail() == email);
     }
 
     // Список людей и номеров из таблицы. Обновляет администратор на странице «Кабинет».
@@ -60,9 +108,9 @@ service cloud.firestore {
     // через сервисный аккаунт (он обходит правила), она же ставит status applied/error.
     // Менять и удалять правки из браузера нельзя, чтобы очередь нельзя было подделать задним числом.
     match /edits/{editId} {
-      allow read: if isAdmin();
-      allow create: if isAdmin()
-        && request.resource.data.keys().hasOnly(['kind', 'targetId', 'fields', 'uid', 'email', 'createdAt', 'status'])
+      allow read: if can('catalog');
+      allow create: if can('catalog')
+        && request.resource.data.keys().hasOnly(['kind', 'targetId', 'fields', 'uid', 'email', 'createdAt', 'status', 'label', 'reverts'])
         && request.resource.data.kind in ['number', 'concert', 'person']
         && request.resource.data.targetId is string
         && request.resource.data.targetId.size() > 0 && request.resource.data.targetId.size() <= 100
@@ -74,7 +122,12 @@ service cloud.firestore {
             || (isAdmin() && request.resource.data.status == 'approved'
                 && request.resource.data.approvedBy == request.auth.uid
                 && request.resource.data.approvedAt == request.time));
-      allow update, delete: if false;
+      // отменить правку из очереди может тот, кто ведёт каталог; остальное ставит сборка (сервисный аккаунт обходит правила)
+      allow update: if can('catalog')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy'])
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelledBy == request.auth.uid;
+      allow delete: if false;
     }
 
     // Заявки с публичной страницы «Дополнить номер» (/add/).
@@ -82,7 +135,7 @@ service cloud.firestore {
     // Принятую заявку переносит в Google Таблицу сборка на GitHub сервисным аккаунтом
     // (он обходит правила) и он же ставит status applied/error.
     match /submissions/{subId} {
-      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow read: if can('submissions') || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['kind', 'targetId', 'number', 'concert', 'fields',
              'authorName', 'authorEmail', 'authorNick', 'authorLinks', 'uid', 'createdAt', 'status',
@@ -99,14 +152,14 @@ service cloud.firestore {
             || (isAdmin() && request.resource.data.status == 'approved'
                 && request.resource.data.approvedBy == request.auth.uid
                 && request.resource.data.approvedAt == request.time));
-      allow update: if isAdmin()
+      allow update: if can('submissions')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedAt', 'error']);
       allow delete: if false;
     }
 
     // Жалобы на комментарии. Создаёт любой вошедший, читает и разбирает только админ.
     match /reports/{reportId} {
-      allow read: if isAdmin();
+      allow read: if can('reports');
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['commentId', 'numberId', 'uid', 'reason', 'createdAt', 'status'])
         && request.resource.data.commentId is string
@@ -117,9 +170,9 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.status == 'new';
-      allow update: if isAdmin()
+      allow update: if can('reports')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt']);
-      allow delete: if isAdmin();
+      allow delete: if can('reports');
     }
 
     // Фото к отзывам. Документ на каждый снимок: id = {комментарий}_{номер фото}.
@@ -144,7 +197,7 @@ service cloud.firestore {
     // Страница человека: описание, ссылка, фото. Правит подтверждённый владелец или администратор.
     match /profiles/{pid} {
       allow read: if true;
-      allow create, update: if (owns(pid) || isAdmin())
+      allow create: if (owns(pid) || isAdmin())
         && request.resource.data.keys().hasOnly(['bio', 'link', 'avatar', 'updatedAt'])
         && request.resource.data.bio is string && request.resource.data.bio.size() <= 2000
         && request.resource.data.link is string && request.resource.data.link.size() <= 300
@@ -152,13 +205,25 @@ service cloud.firestore {
             || request.resource.data.link.matches('^https?://[^\\s]+$'))
         && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000
         && request.resource.data.updatedAt == request.time;
+      allow update: if ((owns(pid) || isAdmin())
+          && request.resource.data.keys().hasOnly(['bio', 'link', 'avatar', 'updatedAt'])
+          && request.resource.data.bio is string && request.resource.data.bio.size() <= 2000
+          && request.resource.data.link is string && request.resource.data.link.size() <= 300
+          && (request.resource.data.link == ''
+              || request.resource.data.link.matches('^https?://[^\\s]+$'))
+          && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000
+          && request.resource.data.updatedAt == request.time)
+        // проверяющий фото ставит странице человека снимок из аккаунта (или убирает его)
+        || (can('photos')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar'])
+          && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000);
       allow delete: if isAdmin();
     }
 
     // Фото пользователя: маленькая картинка (128 px) для комментариев. Видна всем, меняет только владелец.
     match /users/{uid} {
       allow read: if true;
-      allow create, update: if signedIn() && request.auth.uid == uid
+      allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['avatar', 'nick', 'name', 'links', 'updatedAt'])
         && request.resource.data.updatedAt == request.time
         && (!('avatar' in request.resource.data)
@@ -182,10 +247,36 @@ service cloud.firestore {
             || getAfter(monthPath()).data.get('avatars', 0) == prevCount(monthPath(), 'avatars') + 1)
         && (request.resource.data.get('nick', '') == (resource == null ? '' : resource.data.get('nick', ''))
             || getAfter(monthPath()).data.get('renames', 0) == prevCount(monthPath(), 'renames') + 1);
-      // администратор может убрать фото пользователя (например, неуместное): меняется только avatar, становится пусто
-      allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar'])
-        && request.resource.data.get('avatar', '') == '';
+      // повторное изменение своего профиля: набор полей прежний, сравнение по изменённым ключам,
+      // чтобы запись не падала, когда фото уже проверялось и в документе есть avatarStatus
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar', 'nick', 'name', 'links', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (!('avatar' in request.resource.data)
+            || (request.resource.data.avatar is string && request.resource.data.avatar.size() <= 40000))
+        && (!('nick' in request.resource.data)
+            || (request.resource.data.nick is string && request.resource.data.nick.size() <= 40))
+        && (!('name' in request.resource.data)
+            || (request.resource.data.name is string && request.resource.data.name.size() <= 100))
+        && (!('links' in request.resource.data)
+            || (request.resource.data.links is map
+                && request.resource.data.links.keys().hasOnly(['vk', 'tg', 'ig', 'yt', 'web'])
+                && linkOk(request.resource.data.links.get('vk', ''))
+                && linkOk(request.resource.data.links.get('tg', ''))
+                && linkOk(request.resource.data.links.get('ig', ''))
+                && linkOk(request.resource.data.links.get('yt', ''))
+                && linkOk(request.resource.data.links.get('web', ''))))
+        && (request.resource.data.get('avatar', '') == ''
+            || request.resource.data.get('avatar', '') == resource.data.get('avatar', '')
+            || getAfter(monthPath()).data.get('avatars', 0) == prevCount(monthPath(), 'avatars') + 1)
+        && (request.resource.data.get('nick', '') == resource.data.get('nick', '')
+            || getAfter(monthPath()).data.get('renames', 0) == prevCount(monthPath(), 'renames') + 1)
+      // проверка фото: редактор с правом photos ставит статус, крупный снимок, отметки проверки и счётчик отказов
+      || (can('photos')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar', 'avatarStatus', 'avatarBig', 'approveCheckedAt', 'rejectCheckedAt', 'avatarRejects', 'updatedAt'])
+        && request.resource.data.get('avatar', '') is string
+        && request.resource.data.get('avatar', '').size() <= 40000
+        && request.resource.data.get('avatarStatus', '') in ['', 'pending', 'approved', 'rejected']);
       allow delete: if signedIn() && (request.auth.uid == uid || isAdmin());
     }
 
@@ -226,7 +317,7 @@ service cloud.firestore {
     // Комментарии. Читают все (скрытые видит администратор и автор), пишет любой вошедший.
     match /comments/{cid} {
       allow read: if resource.data.status == 'visible'
-        || isAdmin()
+        || can('reports')
         || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['numberId', 'uid', 'authorName', 'authorPersonId', 'text', 'createdAt', 'status', 'parentId', 'photos'])
@@ -242,7 +333,7 @@ service cloud.firestore {
         && (!('parentId' in request.resource.data) || request.resource.data.parentId is string)
         && (!('photos' in request.resource.data) || (request.resource.data.photos is list && request.resource.data.photos.size() <= 3))
         && (!('authorPersonId' in request.resource.data) || owns(request.resource.data.authorPersonId));
-      allow update: if (isAdmin()
+      allow update: if (can('reports')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
         // счётчик лайков: меняется ровно на единицу и только вместе с записью лайка в том же пакете
         || (signedIn()
@@ -269,7 +360,7 @@ service cloud.firestore {
           && request.resource.data.editedAt == request.time
           && (request.time < resource.data.createdAt + duration.value(15, 'm')
               || ('editUntil' in resource.data && resource.data.editUntil > request.time)));
-      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow delete: if can('reports') || (signedIn() && resource.data.uid == request.auth.uid);
     }
 
     // Обсуждаемое: счётчик комментариев по номерам. total — всего, wkn — неделя*10000 + число комментариев недели

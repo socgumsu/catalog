@@ -958,6 +958,22 @@ textarea.adm-in{min-height:72px;resize:vertical}
 .adm-chip-new{color:var(--ember-hi);border-color:var(--ember)}
 .adm-chip-applied{color:#9ad6a8;border-color:#2f5a39}
 .adm-chip-error{color:#ff9a8a;border-color:#6f2f26}
+/* роли и права редакторов */
+.adm-perms{display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center}
+.adm-perms .adm-chip{color:var(--ash)}
+.adm-invite{margin:0 0 8px;padding:0 0 12px;border-bottom:1px solid var(--line)}
+.adm-sub-t{margin:0 0 8px;font-size:var(--fs-15);font-weight:600;color:var(--ink)}
+.adm-perm-pick{display:grid;gap:7px;margin:0 0 10px;max-width:70ch}
+.adm-perm{display:flex;gap:9px;align-items:flex-start;font-size:var(--fs-15);line-height:1.35;cursor:pointer;color:var(--ink)}
+.adm-perm input{width:auto;flex:0 0 auto;margin:3px 0 0;accent-color:var(--ember)}
+.adm-eds{display:grid;gap:2px;margin:10px 0 0}
+.adm-ed{display:grid;grid-template-columns:1fr auto;gap:5px 12px;align-items:start;padding:10px 0;border-top:1px solid var(--line)}
+.adm-ed-who{display:flex;flex-wrap:wrap;gap:2px 9px;align-items:baseline;min-width:0}
+.adm-ed-who b{overflow-wrap:anywhere}
+.adm-ed-edit{grid-column:1/-1;width:100%}
+.adm-ed-edit summary{cursor:pointer;color:var(--ash);font-size:var(--fs-13);line-height:1.5;padding:4px 0}
+.adm-ed-edit summary:hover{color:var(--ink)}
+.adm-ed-edit .adm-perm-pick{margin:10px 0 0}
 @media (max-width:760px){
   .adm-form{grid-template-columns:1fr}
   .adm-search{max-width:none}
