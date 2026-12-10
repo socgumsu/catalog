@@ -439,7 +439,7 @@
         }
       } },
         reg && el("label", null, "Имя и фамилия", name),
-        reg && el("p", { class: "c-hint", text: "Так вас увидят в комментариях. Постановщикам лучше написать имя так же, как в таблице: тогда страница подтвердится сразу." }),
+        reg && el("p", { class: "c-hint", text: "Так вас увидят в комментариях. Постановщикам и замыкающим лучше написать имя так же, как в таблице: тогда страница подтвердится сразу." }),
         el("label", null, "E-mail", email),
         !reset && el("label", null, "Пароль" + (reg ? " (не меньше 6 символов)" : ""), pass),
         submit);
@@ -1325,7 +1325,7 @@
           line.append(canSeek ? el("button", { type: "button", class: "tc", "data-t": it.sec, text: it.label }) : el("span", { class: "tc", text: it.label }));
         });
         ul.append(el("li", null, line,
-          g.c ? el("a", { href: "#c-" + g.items[0].c.id, text: " " + g.c.authorName }) : el("span", { text: " слово постановщика" })));
+          g.c ? el("a", { href: "#c-" + g.items[0].c.id, text: " " + g.c.authorName }) : el("span", { text: OFFSTAGE ? " слово замыкающего" : " слово постановщика" })));
       });
       moments.append(ul);
     }
@@ -1506,7 +1506,7 @@
       var head = el("p", { class: "c-head" },
         el("a", { class: "c-who", href: c.authorPersonId ? ROOT + "p/" + c.authorPersonId + "/" : ROOT + "u/?id=" + encodeURIComponent(c.uid), title: "Страница автора" },
           avatarNode(c.uid, c.authorName, "xs"), el("strong", { text: fullName(c.authorName, c.authorPersonId) })),
-        isDir && el("span", { class: "badge", text: "Постановщик" }),
+        isDir && el("span", { class: "badge", text: OFFSTAGE ? "Замыкающий" : "Постановщик" }),
         c.status === "hidden" && el("span", { class: "badge badge-off", text: "Скрыт" }),
         el("a", { class: "c-date", href: "#c-" + c.id, text: when(c) }),
         c.editedAt && el("span", { class: "c-date", text: "изменён" }));
@@ -1932,12 +1932,12 @@
       var pid = myDirectorPerson();
       var editorPid = pid || (state.admin ? directors[0] : null);
       if (noteData && noteData.text) {
-        noteBox.append(el("h2", { text: "Слово постановщика" }), el("p", { class: "c-text" }, richText(noteData.text, canSeek)));
+        noteBox.append(el("h2", { text: OFFSTAGE ? "Слово замыкающего" : "Слово постановщика" }), el("p", { class: "c-text" }, richText(noteData.text, canSeek)));
       }
       if (editorPid) {
-        var ta = el("textarea", { class: "c-input", rows: "4", maxlength: "3000", placeholder: "Что вы хотите сказать о номере: замысел, благодарности, важные моменты (время вида 1:23:45 станет ссылкой)", "aria-label": "Слово постановщика" });
+        var ta = el("textarea", { class: "c-input", rows: "4", maxlength: "3000", placeholder: "Что вы хотите сказать о номере: замысел, благодарности, важные моменты (время вида 1:23:45 станет ссылкой)", "aria-label": OFFSTAGE ? "Слово замыкающего" : "Слово постановщика" });
         ta.value = noteData ? noteData.text : "";
-        var box = el("details", { class: "edit-box" }, el("summary", { text: noteData ? "Изменить слово постановщика" : "Добавить слово постановщика" }),
+        var box = el("details", { class: "edit-box" }, el("summary", { text: noteData ? (OFFSTAGE ? "Изменить слово замыкающего" : "Изменить слово постановщика") : (OFFSTAGE ? "Добавить слово замыкающего" : "Добавить слово постановщика") }),
           ta, el("div", { class: "c-row" },
             el("button", { type: "button", class: "btn", text: "Сохранить", onclick: function () {
               var t = ta.value.trim();
@@ -3199,7 +3199,7 @@
           box.append(al);
         }
         box.append(el("h2", { text: "Список людей и номеров" }),
-          el("p", { class: "c-hint", text: "Сервис узнаёт постановщиков из таблицы. После правок в таблице и обновления сайта нажмите кнопку, чтобы передать ему новый список. Это нужно, например, когда добавили нового постановщика." }),
+          el("p", { class: "c-hint", text: "Сервис узнаёт постановщиков и замыкающих из таблицы. После правок в таблице и обновления сайта нажмите кнопку, чтобы передать ему новый список. Это нужно, например, когда добавили нового постановщика или замыкающего." }),
           el("button", { type: "button", class: "btn", text: "Обновить список", onclick: function (ev) {
             ev.target.disabled = true; syncMsg = "Обновляем…"; draw();
             sync(true).then(function (m) { syncMsg = m; }, function (e) { syncMsg = errText(e); }).then(draw);
@@ -3720,7 +3720,7 @@
 
       var chSec = side.querySelector("section.people");
       if (!chSec) {
-        chSec = el("section", { class: "people" }, el("h2", { text: "Постановщики" }), el("ul"));
+        chSec = el("section", { class: "people" }, el("h2", { text: OFFSTAGE ? "Замыкающие" : "Постановщики" }), el("ul"));
         side.insertBefore(chSec, side.querySelector("#performers") || null);
       }
       var chEditor = nameEditor(E.orig.choreographers);
@@ -3879,7 +3879,7 @@
     var MODES = {
       concert: ["Добавить концерт", "≈ 1 минута", "Название, дата, ссылка на запись, описание и обложка. Концерт появится в каталоге."],
       number: ["Добавить номер или команду направления", "≈ 2 минуты", "Новый номер к концерту или команда внесценического направления: SMM, сценарка, админка, декор, рабы сцены, футажи."],
-      patch: ["Дополнить номер или работу направления", "≈ 2 минуты", "Дописать участников, постановщиков, время, обложку и описание — к номеру концерта или к работе внесценического направления."]
+      patch: ["Дополнить номер или работу направления", "≈ 2 минуты", "Дописать участников, постановщиков или замыкающих, время, обложку и описание — к номеру концерта или к работе внесценического направления."]
     };
     function modeNow() {
       var h = String(location.hash || "").replace("#", "");
@@ -4256,7 +4256,7 @@
         grid.append(dirField({ team: true }));
         grid.append(field("Название", input("title", "оставьте пустым — будет «Команда СММ»"), "Можно не заполнять."));
         grid.append(field("Участники", area("performers", "Алиев Марат, Куницына Арина", 3), "Через запятую.", true));
-        grid.append(field("Постановщики", area("choreographers", "кто ведёт направление", 2), "Через запятую."));
+        grid.append(field("Замыкающие", area("choreographers", "кто замыкает направление", 2), "Через запятую."));
         grid.append(field("Описание", area("about", "Чем занимается команда", 3), "Необязательно.", true));
         grid.append(field("Аватарка", input("cover", "ссылка на картинку"), "Только ссылка."));
       } else {
@@ -4277,7 +4277,7 @@
       form.append(grid);
       form.append(sendSummary(form, team ? {
         concert: "Концерт", direction: "Направление", title: "Название", performers: "Участники",
-        choreographers: "Постановщики", about: "Описание", cover: "Аватарка",
+        choreographers: "Замыкающие", about: "Описание", cover: "Аватарка",
       } : {
         concert: "Концерт", direction: "Направление", title: "Название", collective: "Коллектив",
         performers: "Участники", choreographers: "Постановщики", start: "Начало", end: "Конец",
@@ -4422,6 +4422,12 @@
       var n = D.cur;
       var c = concertByName(n.concert);
       var offstage = isOffstageDir(n.direction);
+      var fields = FIELDS;
+      if (offstage) {
+        fields = FIELDS.map(function (f) {
+          return f.k === "choreographers" ? { k: f.k, label: "Замыкающие", type: "area", hint: "Через запятую — кто замыкает направление." } : f;
+        });
+      }
       var form = el("form", { class: "add-form" });
       var canTime = !!c && (!!c.video || has(n, "start") || has(n, "end"));
       if (canTime) {
@@ -4457,7 +4463,7 @@
         return grid;
       }
 
-      form.append(patchGrid(FIELDS));
+      form.append(patchGrid(fields));
 
       var media = el("section", { class: "add-media", id: "add-media" });
       media.append(el("h3", { class: "add-extra-t", text: "Обложка, фото и видео" }), patchGrid(MEDIA_FIELDS));
@@ -4549,7 +4555,7 @@
       }
 
       form.append(sendSummary(form, {
-        collective: "Коллектив", performers: "Участники", choreographers: "Постановщики", about: "Описание",
+        collective: "Коллектив", performers: "Участники", choreographers: offstage ? "Замыкающие" : "Постановщики", about: "Описание",
         cover: "Обложка", photos: "Фото номера", video: "Видео номера", start: "Начало", end: "Конец",
         video2: "Вторая запись",
       }));
@@ -4757,7 +4763,7 @@
       { k: "direction2", label: "Ещё направление", type: "select", opts: "directions" },
       { k: "order", label: "№ в концерте", hint: "Порядок номера внутри концерта: 1, 2, 3… Если пусто — сайт поставит по времени начала." },
       { k: "performers", label: "Участники", type: "area", hint: "Имена через запятую — так же, как на странице человека: по ним строятся связи и похожие номера." },
-      { k: "choreographers", label: "Постановщики", type: "area", hint: "Имена через запятую." },
+      { k: "choreographers", label: "Постановщики / замыкающие", type: "area", hint: "Имена через запятую." },
       { k: "about", label: "Описание", type: "area" },
       { k: "cover", label: "Обложка", hint: "Имя файла в папке covers (например vs26-svyazany.jpg) или прямая ссылка на картинку." },
       { k: "start", label: "Начало", hint: "мм:сс или ч:мм:сс — с этого места начнётся запись концерта." },

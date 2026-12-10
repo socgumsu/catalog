@@ -83,7 +83,7 @@
       {% if n.about %}<div class="about"><p>{{ n.about }}</p></div>{% endif %}
 
       {% if n.people.choreographers %}
-      <section class="people" aria-labelledby="ch-h"><h2 id="ch-h">Постановщики</h2>
+      <section class="people" aria-labelledby="ch-h"><h2 id="ch-h">{% if n.offstage %}{{ 'Замыкающий' if n.people.choreographers|length == 1 else 'Замыкающие' }}{% else %}Постановщики{% endif %}</h2>
         <ul>{% for p in n.people.choreographers %}<li><a href="{{ root }}p/{{ p.slug }}/">{{ p.name }}</a></li>{% endfor %}</ul>
       </section>
       {% endif %}

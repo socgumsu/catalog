@@ -925,7 +925,7 @@ def build_model(wb, report):
 
     for n in numbers.values():
         n["people"] = {"choreographers": [], "performers": []}
-        for role_key, role_word in (("choreographers", "постановщик"), ("performers", "участник")):
+        for role_key, role_word in (("choreographers", "замыкающий" if n.get("offstage") else "постановщик"), ("performers", "участник")):
             for name in n[role_key]:
                 p = person(name)
                 n["people"][role_key].append(p)
@@ -973,7 +973,7 @@ def build_model(wb, report):
         p["numbers"].sort(key=newest, reverse=True)
         for entry in p["numbers"]:
             entry["roles"] = sorted(set(entry["roles"]))
-        p["is_director"] = any("постановщик" in e["roles"] for e in p["numbers"])
+        p["is_director"] = any(("постановщик" in e["roles"] or "замыкающий" in e["roles"]) for e in p["numbers"])
         # сводка для страницы человека: считается при каждой сборке (после правок таблицы и раз в сутки по расписанию)
         cons = OrderedDict()
         for e in p["numbers"]:

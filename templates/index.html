@@ -21,7 +21,7 @@
 </section>
 
 <div class="onboard" id="onboard" hidden>
-  <p class="onboard-line">Ищите номер по названию, коллективу, участнику или постановщику. Войдите через Google, чтобы оценивать, комментировать и собирать плейлисты. <a href="{{ root or './' }}faq/">Как это работает</a></p>
+  <p class="onboard-line">Ищите номер по названию, коллективу, участнику, постановщику или замыкающему. Войдите через Google, чтобы оценивать, комментировать и собирать плейлисты. <a href="{{ root or './' }}faq/">Как это работает</a></p>
   <button type="button" class="onboard-x" id="onboard-x">Понятно</button>
 </div>
 
@@ -40,7 +40,7 @@
 <section class="filters" aria-label="Поиск и фильтры">
   <div class="filter-row">
     <div class="search-wrap">
-      <input type="search" id="q" class="search" placeholder="Название, коллектив, участник, постановщик" autocomplete="off" aria-label="Поиск по названию, коллективу, участнику или постановщику" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
+      <input type="search" id="q" class="search" placeholder="Название, коллектив, участник, постановщик, замыкающий" autocomplete="off" aria-label="Поиск по названию, коллективу, участнику, постановщику или замыкающему" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
       <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
       <div id="sugg" class="sugg" role="listbox" aria-label="Подсказки" hidden></div>
     </div>
