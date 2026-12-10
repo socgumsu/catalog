@@ -1507,6 +1507,10 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             root="../", page_title=f"Как это работает: {cfg['site_title']}",
             canonical=f"{site_url}/faq/" if site_url else "", og_image="",
             description="Как добавить номер или концерт в каталог, как проверяются заявки и обновляется сайт.", **ctx_common))
+        # страница, на которую ведут ссылки из писем Firebase (сброс пароля, подтверждение почты)
+        write(TMP / "auth-action.html", env.get_template("auth-action.html").render(
+            root="./", page_title=f"Сброс пароля: {cfg['site_title']}", canonical="", og_image="",
+            description="", **ctx_common))
 
     # правовые страницы: cookie, персональные данные, соглашение, рекомендации
     legal_pages = [

@@ -1634,3 +1634,19 @@ body.has-cookie-bar .slow-note{bottom:104px}
 
 /* поле токена: скрываем символы без type=password, чтобы браузер не лез с автозаполнением в поиск */
 .adm-secret{-webkit-text-security:disc;text-security:disc;letter-spacing:.04em}
+
+/* ---------- страница из письма: сброс пароля и подтверждение почты ---------- */
+.aa-wrap{max-width:540px;margin:clamp(30px,7vh,92px) auto 0}
+.aa-card{display:grid;gap:14px;background:var(--coal);border:1px solid var(--line);border-radius:var(--r);padding:clamp(22px,4vw,34px)}
+.aa-card h1{font-size:clamp(24px,4.4vw,34px)}
+.aa-kicker{margin:0;color:var(--ember-hi);font-size:var(--fs-13);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+.aa-lead{margin:0;color:var(--ash);font-size:var(--fs-17);line-height:1.55}
+.aa-lead b{color:var(--ink);font-weight:600}
+.aa-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:2px}
+.aa-card .auth-form label.aa-show{display:flex;align-items:center;gap:8px;color:var(--ash);font-size:var(--fs-15);cursor:pointer}
+.aa-card .auth-form label.aa-show input{width:auto;flex:0 0 auto;accent-color:var(--ember)}
+.aa-back{color:var(--ash);font-size:var(--fs-15);line-height:1;text-decoration:none;padding:8px 1px;border-bottom:2px solid transparent}
+.aa-back:hover,.aa-back:focus-visible{color:var(--ink);border-bottom-color:var(--ember)}
+.aa-card .auth-form label{color:var(--ash)}
+.aa-card .msg{margin:0}
+

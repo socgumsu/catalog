@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru" data-root="{{ root }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>{{ page_title }}</title>
+<meta name="theme-color" content="#090500">
+<link rel="preload" href="{{ root }}assets/fonts/unbounded-cyrillic-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{ root }}assets/fonts/golos-text-cyrillic-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" type="image/png" sizes="192x192" href="{{ root }}assets/icons/icon-192.png">
+<link rel="stylesheet" href="{{ root }}assets/style.css?v={{ asset_v }}">
+<script type="application/json" id="fb-config">{{ firebase|tojson }}</script>
+</head>
+<body class="page-auth-action">
+<a class="skip" href="#main">К содержимому</a>
+<header class="site-head">
+  <a class="wordmark" href="{{ root }}">{{ site_title }}</a>
+  <nav class="head-nav" aria-label="Каталог"><a class="aa-back" href="{{ root }}">В каталог</a></nav>
+</header>
+<main id="main">
+  <div class="aa-wrap">
+    <section class="aa-card" id="aa-card">
+      <p class="aa-kicker">Письмо с сайта</p>
+      <h1 id="aa-title">Проверяем ссылку…</h1>
+      <p class="aa-lead" id="aa-lead">Это займёт пару секунд.</p>
+      <div id="aa-body"></div>
+    </section>
+  </div>
+</main>
+<script type="module">
+import { initializeApp } from "{{ root }}assets/vendor/firebasejs/firebase-app.js";
+import {
+  getAuth, verifyPasswordResetCode, confirmPasswordReset, checkActionCode, applyActionCode,
+  signInWithEmailAndPassword
+} from "{{ root }}assets/vendor/firebasejs/firebase-auth.js";
+
+const $ = (id) => document.getElementById(id);
+const titleEl = $("aa-title"), leadEl = $("aa-lead"), bodyEl = $("aa-body");
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (v === true) n.setAttribute(k, "");
+    else n.setAttribute(k, v);
+  }
+  kids.flat(Infinity).forEach((c) => n.append(typeof c === "string" ? document.createTextNode(c) : c));
+  return n;
+}
+
+function lead(parts) {
+  leadEl.replaceChildren();
+  parts.forEach((p) => leadEl.append(typeof p === "string" ? document.createTextNode(p) : p));
+}
+function leadEmail(before, email, after) {
+  lead([before, el("b", { text: email }), after]);
+}
+function actions(href, text) {
+  return el("div", { class: "aa-actions" }, el("a", { class: "btn", href, text }));
+}
+
+function showBadLink() {
+  titleEl.textContent = "Ссылка не действует";
+  lead(["Возможно, она устарела или уже использована: ссылки из письма одноразовые и живут час."]);
+  bodyEl.replaceChildren(
+    el("p", { class: "c-hint", text: "Запросите новое письмо: на сайте нажмите «Войти» → «Забыли пароль?» и укажите свой e-mail." }),
+    actions("{{ root }}", "Открыть каталог")
+  );
+}
+
+function showRetry() {
+  titleEl.textContent = "Нет связи с Firebase";
+  lead(["Не удалось проверить ссылку: похоже, пропал интернет или сервис недоступен. Проверьте соединение и попробуйте ещё раз."]);
+  const again = el("button", { class: "btn", type: "button", text: "Попробовать снова" });
+  again.addEventListener("click", () => location.reload());
+  bodyEl.replaceChildren(el("div", { class: "aa-actions" }, again));
+}
+
+function showMissing() {
+  titleEl.textContent = "Это не ссылка для сброса пароля";
+  lead(["В адресе нет кода из письма. Откройте письмо и нажмите ссылку целиком — или запросите новое письмо на сайте."]);
+  bodyEl.replaceChildren(
+    el("p", { class: "c-hint", text: "На сайте: «Войти» → «Забыли пароль?»." }),
+    actions("{{ root }}", "Открыть каталог")
+  );
+}
+
+function showSimple(title, text, button) {
+  titleEl.textContent = title;
+  lead([text]);
+  bodyEl.replaceChildren(actions("{{ root }}", button));
+}
+
+function showDone(email, signed) {
+  titleEl.textContent = "Пароль обновлён";
+  leadEmail("Новый пароль для ", email, " сохранён.");
+  bodyEl.replaceChildren(
+    el("p", { class: "msg msg-ok", text: signed ? "Вы вошли в аккаунт — сейчас вернёмся в каталог." : "Теперь можно войти на сайт с новым паролем." }),
+    actions("{{ root }}", "Открыть каталог")
+  );
+  if (signed) setTimeout(() => location.replace("{{ root }}"), 2600);
+}
+
+function showForm(email) {
+  titleEl.textContent = "Новый пароль";
+  leadEmail("Придумайте новый пароль для ", email, ". После сохранения сразу войдёте с ним.");
+  const p1 = el("input", { class: "c-input", type: "password", name: "new-password", autocomplete: "new-password", minlength: "6", required: true, "aria-label": "Новый пароль" });
+  const p2 = el("input", { class: "c-input", type: "password", name: "new-password-2", autocomplete: "new-password", minlength: "6", required: true, "aria-label": "Повторите пароль" });
+  const msg = el("p", { class: "msg", role: "alert", hidden: true });
+  const show = el("input", { type: "checkbox", id: "aa-show-pass" });
+  const showLab = el("label", { class: "aa-show", for: "aa-show-pass" }, show, el("span", { text: "Показать пароль" }));
+  const submit = el("button", { class: "btn btn-wide", type: "submit", text: "Сохранить пароль" });
+  const form = el("form", { class: "auth-form", novalidate: true }, [
+    el("label", null, "Новый пароль", p1),
+    el("label", null, "Повторите пароль", p2),
+    el("p", { class: "c-hint", text: "Не меньше 6 символов. Пароль сохраняется только в Firebase — на сайте его не видно." }),
+    showLab,
+    msg,
+    submit
+  ]);
+
+  function say(text, kind) {
+    msg.textContent = text || "";
+    msg.className = "msg" + (kind ? " msg-" + kind : "");
+    msg.hidden = !text;
+  }
+
+  show.addEventListener("change", () => {
+    const t = show.checked ? "text" : "password";
+    p1.type = t; p2.type = t;
+  });
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    say("");
+    const a = p1.value, b = p2.value;
+    if (a.length < 6) { say("Пароль слишком короткий: нужно не меньше 6 символов.", "err"); p1.focus(); return; }
+    if (a !== b) { say("Пароли не совпадают.", "err"); p2.focus(); return; }
+    submit.disabled = true;
+    submit.textContent = "Сохраняем…";
+    confirmPasswordReset(auth, oob, a)
+      .then(() => signInWithEmailAndPassword(auth, email, a).then(() => true, () => false))
+      .then((signed) => showDone(email, signed))
+      .catch((e) => {
+        submit.disabled = false;
+        submit.textContent = "Сохранить пароль";
+        const c = (e && e.code) || "";
+        if (c === "auth/expired-action-code" || c === "auth/invalid-action-code") { showBadLink(); return; }
+        if (c === "auth/weak-password") { say("Пароль слишком простой. Придумайте пароль сложнее.", "err"); return; }
+        if (c === "auth/network-request-failed") { say("Нет связи с сервисом. Проверьте интернет и повторите.", "err"); return; }
+        say("Не получилось сохранить пароль. Попробуйте ещё раз.", "err");
+      });
+  });
+
+  bodyEl.replaceChildren(form);
+  p1.focus();
+}
+
+const params = new URLSearchParams(location.search);
+const mode = params.get("mode") || "";
+const oob = params.get("oobCode") || "";
+let auth;
+try {
+  auth = getAuth(initializeApp(JSON.parse($("fb-config").textContent)));
+} catch (e) {
+  titleEl.textContent = "Не удалось открыть страницу";
+  lead(["Похоже, в браузере отключены скрипты или настройки Firebase не загрузились. Попробуйте открыть ссылку ещё раз."]);
+  bodyEl.replaceChildren(actions("{{ root }}", "Открыть каталог"));
+}
+
+if (auth) {
+  if (!oob) showMissing();
+  else if (mode === "resetPassword") verifyPasswordResetCode(auth, oob).then(showForm, (e) => {
+    if (e && e.code === "auth/network-request-failed") showRetry(); else showBadLink();
+  });
+  else if (mode === "verifyEmail") {
+    applyActionCode(auth, oob).then(
+      () => showSimple("Почта подтверждена", "Адрес отмечен как проверенный. Спасибо!", "Открыть каталог"),
+      (e) => { if (e && e.code === "auth/network-request-failed") showRetry(); else showBadLink(); }
+    );
+  } else if (mode === "recoverEmail") {
+    checkActionCode(auth, oob)
+      .then(() => applyActionCode(auth, oob))
+      .then(
+        () => showSimple("Адрес восстановлен", "Вход снова привязан к прежнему адресу почты.", "Открыть каталог"),
+        (e) => { if (e && e.code === "auth/network-request-failed") showRetry(); else showBadLink(); }
+      );
+  } else if (mode === "signIn" || mode === "emailSignIn") {
+    showSimple("Ссылка для входа", "Сейчас на сайте вход по паролю или через Google. Откройте каталог и нажмите «Войти».", "Открыть каталог");
+  } else {
+    showSimple("Ссылка из письма", "Эту страницу открывают по ссылке из письма. Похоже, в адресе нет нужных параметров.", "Открыть каталог");
+  }
+}
+</script>
+</body>
+</html>
