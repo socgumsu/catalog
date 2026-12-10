@@ -229,6 +229,8 @@
      Счётчики лежат в usage/{аккаунт}_d{день} (комментарии, лайки, добавления в плейлисты) и usage/{аккаунт}_m{месяц} (фото, смена имени).
      День и месяц считаются по времени Самары (UTC+4), так же, как в правилах базы. */
   var LIM = { comments: 10, likes: 50, plAdds: 50, avatars: 3, renames: 5 };
+  /* Минимальная длина комментария: короткие отзывы не принимаются (те же границы в firestore.rules). */
+  var COMMENT_MIN = 100;
   function sTime() { return new Date(Date.now() + 4 * 3600e3); }
   function dayStamp() { var d = sTime(); return d.getUTCFullYear() + "-" + (d.getUTCMonth() + 1) + "-" + d.getUTCDate(); }
   function monthStamp() { var d = sTime(); return d.getUTCFullYear() + "-" + (d.getUTCMonth() + 1); }
@@ -905,9 +907,9 @@
   var RATE = RATE_DEFAULT;   // на странице направления вне сцены заменяется критериями из листа «Направления»
   var OFFSTAGE = false;
   var CTX = [["team", "Я участвовал(а) в концерте или в команде"], ["hall", "Я был(а) на концерте зрителем"], ["absent", "Меня не было на концерте, сужу по тому, что видел(а) со стороны"]];
-  /* Вес общего впечатления в сумме: четыре критерия по 1, общее впечатление ×1,2. Каждая оценка по-прежнему от 1 до 5. */
-  var OVERALL_W = 1.2;
-  var TOTAL_MAX = 4 * 5 + 5 * OVERALL_W;   // 26
+  /* Вес общего впечатления в сумме: четыре критерия по 1, общее впечатление ×2. Каждая оценка по-прежнему от 1 до 5. */
+  var OVERALL_W = 2;
+  var TOTAL_MAX = 4 * 5 + 5 * OVERALL_W;   // 30
   /* ------------------------------------------------------------ состояния: пусто, загрузка, ошибка, нужен вход */
   function emptyState(title, text, action, icon) {
     return el("div", { class: "empty-state" },
@@ -976,7 +978,7 @@
     return n + " " + (m > 10 && m < 20 ? "оценок" : d === 1 ? "оценка" : d > 1 && d < 5 ? "оценки" : "оценок");
   }
 
-  /* Сумма пяти оценок: четыре критерия плюс общее впечатление ×1,2 (от 5,2 до 26). Считается только если поставлены все пять. */
+  /* Сумма пяти оценок: четыре критерия плюс общее впечатление ×2 (от 6 до 30). Считается только если поставлены все пять. */
   function ratingTotal(r, K) {
     K = K || RATE;
     var t = 0;
@@ -996,7 +998,7 @@
     var wrap = el("div", { class: "rt", role: "group", "aria-label": "Оценка" });
     var tot = ratingTotal(r, K);
     var toggle = function (ev) { var b = ev.currentTarget; closeTips(b); b.classList.toggle("is-open"); };
-    if (tot !== null) wrap.append(el("button", { type: "button", class: "rt-total", "data-tip": "Сумма: четыре критерия и общее впечатление ×1,2. " + fmtT(tot) + " из " + TOTAL_MAX, "aria-label": "Сумма оценок: " + fmtT(tot) + " из " + TOTAL_MAX, onclick: toggle }, el("b", { text: fmtT(tot) }), "/" + TOTAL_MAX));
+    if (tot !== null) wrap.append(el("button", { type: "button", class: "rt-total", "data-tip": "Сумма: четыре критерия и общее впечатление ×2. " + fmtT(tot) + " из " + TOTAL_MAX, "aria-label": "Сумма оценок: " + fmtT(tot) + " из " + TOTAL_MAX, onclick: toggle }, el("b", { text: fmtT(tot) }), "/" + TOTAL_MAX));
     K.forEach(function (k) {
       var v = r[k[0]];
       if (!v) return;
@@ -1353,6 +1355,7 @@
         var bad = findProfanity(t);
         if (bad) { fail("Мат не проходит: слово «" + bad + "». Уберите его и сохраните снова."); return; }
         if (t === c.text) { editing[c.id] = false; delete editDraft[c.id]; drawList(); return; }
+        if (t.length < COMMENT_MIN) { fail("Рецензия слишком короткая: нужно не меньше " + COMMENT_MIN + " символов."); return; }
         save.disabled = true;
         fb.f.updateDoc(fdoc("comments/" + c.id), { text: t, editedAt: fb.f.serverTimestamp() }).then(function () {
           editing[c.id] = false; delete editDraft[c.id]; dropComments(); return loadComments(true);
@@ -1662,7 +1665,7 @@
       var cleared = false;                              // человек нажал «Убрать оценку»
       var ctxv = (prev && prev.ctx) || "";              // откуда человек знает работу направления (только вне сцены)
 
-      var ta = el("textarea", { class: "c-input", rows: "3", maxlength: "2000", placeholder: canSeek ? "Ваш комментарий. Время вида 1:23:45 станет ссылкой на этот момент записи." : "Ваш комментарий", "aria-label": "Комментарий" });
+      var ta = el("textarea", { class: "c-input", rows: "3", maxlength: "2000", placeholder: canSeek ? "От 100 символов. Ваш комментарий. Время вида 1:23:45 станет ссылкой на этот момент записи." : "От 100 символов. Ваш комментарий", "aria-label": "Комментарий" });
       var send = el("button", { type: "submit", class: "btn", text: "Отправить" });
 
       /* Черновик комментария: текст хранится в браузере (не в базе) и переживает уход со страницы.
@@ -1706,7 +1709,7 @@
         var showState = function () {
           var n = setCount(), tot = ratingTotal(draft);
           sumLine.textContent = cleared ? "оценку уберём" : prev && same() && tot !== null ? "сохранена" : n ? "выбрано " + n + " из " + RATE.length : "необязательно";
-          totalLine.textContent = tot !== null ? "Сумма: " + fmtT(tot) + " из " + TOTAL_MAX + " (общее впечатление считается с множителем 1,2)" : "Сумма появится, когда поставите все пять оценок";
+          totalLine.textContent = tot !== null ? "Сумма: " + fmtT(tot) + " из " + TOTAL_MAX + " (общее впечатление считается с множителем 2)" : "Сумма появится, когда поставите все пять оценок";
           totalLine.classList.toggle("is-full", tot !== null);
         };
         var sliderRow = function (k) {
@@ -1730,7 +1733,7 @@
         };
         var grpCrit = el("div", { class: "rate-grp" }), grpVibe = el("div", { class: "rate-grp rate-vibe" });
         RATE.forEach(function (k) { (k[0] === "overall" ? grpVibe : grpCrit).append(sliderRow(k)); });
-        grpVibe.append(el("p", { class: "rate-feel", text: OFFSTAGE ? "Общее впечатление: ощущение от работы направления в целом. В сумме оно весит больше остальных (×1,2). Своими словами расскажите об этом в комментарии ниже." : "Эмоциональный отклик: что вы почувствовали? Этот пункт про ощущение от номера в целом, и в сумме он весит больше остальных (×1,2). Своими словами расскажите об этом в комментарии ниже." }));
+        grpVibe.append(el("p", { class: "rate-feel", text: OFFSTAGE ? "Общее впечатление: ощущение от работы направления в целом. В сумме оно весит больше остальных (×2). Своими словами расскажите об этом в комментарии ниже." : "Эмоциональный отклик: что вы почувствовали? Этот пункт про ощущение от номера в целом, и в сумме он весит больше остальных (×2). Своими словами расскажите об этом в комментарии ниже." }));
         var ctxSel = null, ctxBox = null;
         if (OFFSTAGE) {
           ctxSel = el.apply(null, ["select", { class: "rate-ctx-sel", "aria-label": "Откуда вы знаете работу направления" }, el("option", { value: "", text: "Выберите…" })]
@@ -1771,7 +1774,7 @@
           el("li", { text: "без оскорблений" }),
           el("li", { text: "без рекламы" }),
           el("li", { text: "без нейрослопа, пишите самостоятельно" }),
-          el("li", { text: "содержательные" })));
+          el("li", { text: "содержательные — от 100 символов" })));
 
       ta.addEventListener("input", function () { syncSend(); saveDraft(); });
       var f = el("form", { class: "c-form", onsubmit: function (ev) {
@@ -1782,6 +1785,7 @@
         if (badPhoto) { note(form, "Ссылка на фото должна начинаться с http:// или https://", "err"); photoInput.focus(); return; }
 
         if (photoList.length && !text) { note(form, "Коротко опишите, чем запомнился номер: фото прикладываются к отзыву.", "err"); ta.focus(); return; }
+        if (text && text.length < COMMENT_MIN) { note(form, "Рецензия слишком короткая: нужно не меньше " + COMMENT_MIN + " символов.", "err"); ta.focus(); return; }
         if (setCount() && !full && rateChanged()) { note(form, "Оцените все пять пунктов или нажмите «Сбросить».", "err"); return; }
         if (OFFSTAGE && full && rateChanged() && !ctxv) { note(form, "Выберите, откуда вы знаете работу направления.", "err"); return; }
         var wantRate = full && rateChanged(), wantClear = cleared && !!prev && !wantRate;
@@ -1910,7 +1914,7 @@
         rateTitle, rateBox, el("div", { class: "c-compose" }, rules, ta),
         photosField,
         el("div", { class: "c-row" }, send,
-          el("span", { class: "c-hint", text: "Не больше " + LIM.comments + " комментариев в день." })));
+          el("span", { class: "c-hint", text: "От 100 символов. Не больше " + LIM.comments + " комментариев в день." })));
       form.append(f);
       syncSend();
       note(form, "");

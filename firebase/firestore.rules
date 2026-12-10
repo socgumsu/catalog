@@ -351,7 +351,7 @@ service cloud.firestore {
         && commentSlotOk(cid, getAfter(dayPath()).data.get('comments', 0))
         && request.resource.data.numberId is string && request.resource.data.numberId.size() <= 100
         && request.resource.data.text is string
-        && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 2000
+        && request.resource.data.text.size() >= 100 && request.resource.data.text.size() <= 2000
         && request.resource.data.status == 'visible'
         && request.resource.data.createdAt == request.time
         && (!('parentId' in request.resource.data) || request.resource.data.parentId is string)
@@ -380,7 +380,7 @@ service cloud.firestore {
         || (signedIn() && resource.data.uid == request.auth.uid && resource.data.status == 'visible'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
           && request.resource.data.text is string
-          && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 2000
+          && request.resource.data.text.size() >= 100 && request.resource.data.text.size() <= 2000
           && request.resource.data.editedAt == request.time
           && (request.time < resource.data.createdAt + duration.value(15, 'm')
               || ('editUntil' in resource.data && resource.data.editUntil > request.time)));

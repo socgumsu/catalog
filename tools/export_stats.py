@@ -83,9 +83,9 @@ def main():
         stage = num(f, "stage")
         if n <= 0:
             continue
-        # средняя сумма по 26-балльной шкале сайта:
-        # 4 критерия по 5 + «общее впечатление» x1.2 (OVERALL_W в social.js), максимум 26
-        avg = round((idea + comp + perf + stage + overall * 1.2) / n, 1)
+        # средняя сумма по 30-балльной шкале сайта:
+        # 4 критерия по 5 + «общее впечатление» x2 (OVERALL_W в social.js), максимум 30
+        avg = round((idea + comp + perf + stage + overall * 2) / n, 1)
         if avg <= 0:
             continue
         item = stats.setdefault(nid, {})

@@ -1381,8 +1381,8 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         n["stat_votes"] = int(s.get("n") or 0)
         n["stat_rating"] = float(s.get("r") or 0)
         n["stat_rating_s"] = ("%.1f" % n["stat_rating"]).replace(".", ",") if n["stat_rating"] else ""
-        n["stat_rating_avg"] = ("%.1f" % (n["stat_rating"] * 5 / 26)).replace(".", ",") if n["stat_rating"] else ""
-        n["rating_5"] = round(n["stat_rating"] * 5 / 26, 1) if n["stat_rating"] else None
+        n["stat_rating_avg"] = ("%.1f" % (n["stat_rating"] * 5 / 30)).replace(".", ",") if n["stat_rating"] else ""
+        n["rating_5"] = round(n["stat_rating"] * 5 / 30, 1) if n["stat_rating"] else None
 
     _hero = next((x for x in all_numbers if x.get("has_cover")), all_numbers[0] if all_numbers else None)
     write(TMP / "index.html", env.get_template("index.html").render(
