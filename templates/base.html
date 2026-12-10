@@ -32,7 +32,7 @@
 <header class="site-head">
   <a class="wordmark" href="{{ root or './' }}">{{ site_title }}</a>
   {% if firebase %}
-  <nav class="head-links" aria-label="Разделы каталога">
+  <nav class="head-center" aria-label="Разделы каталога">
     <a href="{{ root or './' }}">Каталог</a>
     <a href="{{ root or './' }}concerts/">Концерты</a>
     <a href="{{ root or './' }}hot/">Обсуждаемое</a>
@@ -68,28 +68,28 @@
 </section>
 {% endif %}
 <footer class="site-foot">
-  <div class="foot-brand">
-    <p class="foot-name">{{ site_title }}</p>
-    <p class="foot-meta">© СоцГум, {{ build_year }} · обновлено {{ build_date }}</p>
+  <div class="foot-center">
+    <p class="foot-lead">Номера концертов с записью: учебные годы, концерты и люди, которые их делают.</p>
+    <nav class="foot-links" aria-label="Ссылки сайта">
+      <a href="{{ root or './' }}">Номера</a>
+      {% if firebase %}<a href="{{ root or './' }}concerts/">Концерты</a>
+      <a href="{{ root or './' }}hot/">Обсуждаемое</a>
+      <a href="{{ root or './' }}add/">Добавить в каталог</a>
+      <a href="{{ root or './' }}faq/">Как это работает</a>{% endif %}
+      {% if home_url %}<a href="{{ home_url }}">{{ home_label }}</a>{% endif %}
+    </nav>
+    <div class="foot-legal">
+      <nav class="legal-links" aria-label="Документы">
+        <a href="{{ root or './' }}cookies/">Cookie</a>
+        <a href="{{ root or './' }}privacy/">Персональные данные</a>
+        <a href="{{ root or './' }}terms/">Соглашение</a>
+        <a href="{{ root or './' }}recommendations/">Рекомендации</a>
+        <button type="button" class="linkbtn" id="cookie-settings">Настроить cookie</button>
+      </nav>
+      <p class="foot-owner">Сайт ведёт студенческое объединение «СоцГум» Самарского университета</p>
+      <p class="foot-copy">© СоцГум, {{ build_year }} · обновлено {{ build_date }} <span class="age-mark">12+</span></p>
+    </div>
   </div>
-  <nav class="foot-links" aria-label="Подвал сайта">
-    {% if firebase %}<a href="{{ root or './' }}add/">Добавить в каталог</a>{% endif %}
-    {% if firebase %}<a href="{{ root or './' }}concerts/">Концерты</a>
-      <a href="{{ root or './' }}hot/">Самое обсуждаемое</a>{% endif %}
-    {% if firebase %}<a href="{{ root or './' }}faq/">Как это работает</a>{% endif %}
-    {% if home_url %}<a href="{{ home_url }}">{{ home_label }}</a>{% endif %}
-  </nav>
-  <div class="foot-legal">
-    <p class="foot-legal-links">
-      <a href="{{ root or './' }}cookies/">Cookie</a>
-      <a href="{{ root or './' }}privacy/">Персональные данные</a>
-      <a href="{{ root or './' }}terms/">Соглашение</a>
-      <a href="{{ root or './' }}recommendations/">Рекомендации</a>
-      <button type="button" class="foot-linkbtn" id="cookie-settings">Настроить cookie</button>
-    </p>
-    <p class="foot-owner">Сайт ведёт студенческое объединение «СоцГум» Самарского университета · <a href="mailto:maratizna@gmail.com">maratizna@gmail.com</a> · <span class="age-mark">12+</span></p>
-  </div>
-  <p class="foot-stats">{{ stat_numbers }} · {{ stat_concerts }} · {{ stat_people }}</p>
 </footer>
 <p id="net-bar" class="net-bar" role="status" hidden>Нет соединения. Показано то, что сохранено на устройстве.</p>
 <script>
@@ -122,9 +122,26 @@
   }
   b.addEventListener("click", function () { if (m.hidden) open(); else close(); });
   m.addEventListener("click", function (e) { if (e.target.closest("a")) close(); });
+  document.addEventListener("click", function (e) {
+    if (m.hidden) return;
+    if (e.target.closest("#head-menu") || e.target.closest("#head-burger")) return;
+    close();
+  });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !m.hidden) close(); });
   window.addEventListener("resize", function () { if (window.innerWidth > 860 && !m.hidden) close(); });
   setH();
+})();
+/* активный раздел в центрированном меню */
+(function () {
+  var p = location.pathname.replace(/index\.html$/, "");
+  var links = document.querySelectorAll(".head-center a, .head-menu a");
+  for (var i = 0; i < links.length; i++) {
+    var a = links[i];
+    try {
+      var u = new URL(a.getAttribute("href"), location.href);
+      if (u.pathname.replace(/index\.html$/, "") === p) a.setAttribute("aria-current", "page");
+    } catch (e) { }
+  }
 })();
 </script>
 <script>

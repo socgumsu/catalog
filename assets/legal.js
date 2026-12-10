@@ -56,6 +56,7 @@
     var bar = document.querySelector(".cookie-bar");
     if (bar) bar.remove();
     document.body.classList.remove("has-cookie-bar");
+    document.documentElement.style.removeProperty("--cookie-h");
   }
   function dialog() {
     return el("dialog", { class: "legal-dialog" }, []);
@@ -79,6 +80,12 @@
     ]);
     document.body.appendChild(bar);
     document.body.classList.add("has-cookie-bar");
+    /* высота плашки: подвал не должен прятаться под ней */
+    var setCookieH = function () {
+      document.documentElement.style.setProperty("--cookie-h", bar.offsetHeight + "px");
+    };
+    setCookieH();
+    if (window.ResizeObserver) new ResizeObserver(setCookieH).observe(bar);
   }
 
   /* ---------- настройки cookie ---------- */
