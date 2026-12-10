@@ -20,7 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apply_edits as ae  # noqa: E402
 
-PROJECT = os.environ.get("FIREBASE_PROJECT", "socgum-catalog-sandbox")
+_SA = ae.service_account() or {}
+PROJECT = os.environ.get("FIREBASE_PROJECT") or _SA.get("project_id") or "socgum-catalog-sandbox"
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 BASE = f"{ae.FS}/projects/{PROJECT}/databases/(default)/documents"
