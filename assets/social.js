@@ -3094,15 +3094,42 @@
       return wrap;
     }
 
+    var accNo = 0;
+    function accBlock(title, opts) {
+      opts = opts || {};
+      var sec = el("section", { class: "acc-block" + (opts.className ? " " + opts.className : ""), id: opts.id || null });
+      sec.append(el("header", { class: "acc-block-h" },
+        el("span", { class: "acc-num", "aria-hidden": "true", text: ("0" + (++accNo)).slice(-2) }),
+        el("h2", { text: title }),
+        opts.count != null ? el("span", { class: "acc-count" + (opts.count ? "" : " is-zero"), text: String(opts.count), title: opts.countTitle || "" }) : null));
+      if (opts.sub) sec.append(el("p", { class: "acc-sub", text: opts.sub }));
+      return sec;
+    }
+    function accEmpty(text) { return el("p", { class: "acc-empty", text: text }); }
+    function accName(name) { return name || "без имени"; }
+    function accNav() {
+      var nav = el("nav", { class: "acc-nav", "aria-label": "Разделы кабинета" });
+      var add = function (id, label) { nav.append(el("a", { href: "#" + id, text: label })); };
+      add("acc-profile", "Профиль");
+      add("acc-pages", "Мои страницы");
+      if (isStaff()) add("acc-role", "Права");
+      if (state.admin) { add("acc-pending", "Модерация"); add("acc-sync", "Сервис"); }
+      add("acc-account", "Аккаунт");
+      return nav;
+    }
+
     function draw() {
       clear(box);
+      accNo = 0;
       if (!state.ready) { box.append(loadingState("Загружаем кабинет…")); return; }
       if (!state.user) {
         box.append(signInPrompt("Войдите, чтобы вести свою страницу"));
         return;
       }
-      box.append(el("p", { class: "lead", text: myName() + (isStaff() ? ". Вы " + roleLabel(state.role).toLowerCase() + "." : "") }));
-      box.append(avatarBox());
+      box.append(accNav());
+
+      var prof = accBlock("Профиль", { id: "acc-profile", sub: myName() + (isStaff() ? ". Вы " + roleLabel(state.role).toLowerCase() + "." : "") });
+      prof.append(avatarBox());
       var nameIn = el("input", { class: "c-input", type: "text", maxlength: "40", "aria-label": "Имя в комментариях" });
       nameIn.value = myName();
       var nameBox = el("details", { class: "edit-box" }, el("summary", { text: "Изменить имя" }),
@@ -3115,16 +3142,19 @@
           if (bad) { note(nameBox, "Мат не проходит: слово «" + bad + "».", "err"); return; }
           setMyNick(nm).then(function () { note(nameBox, "Имя сохранено.", "ok"); draw(); }, function (e) { note(nameBox, errText(e), "err"); });
         } }));
-      box.append(nameBox);
+      prof.append(nameBox);
       var viaPass = state.user.providerData.some(function (p) { return p.providerId === "password"; });
       if (viaPass && !state.user.emailVerified) {
-        box.append(el("p", { class: "c-hint", text: "E-mail " + state.user.email + " пока не подтверждён." }),
+        prof.append(el("div", { class: "acc-verify" },
+          el("p", { class: "c-hint", text: "E-mail " + state.user.email + " пока не подтверждён." }),
           el("button", { type: "button", class: "linkbtn", text: "Отправить письмо ещё раз", onclick: function (ev) {
-            fb.a.sendEmailVerification(state.user).then(function () { ev.target.textContent = "Письмо отправлено"; }, function (e) { toast(errText(e)); }); } }));
+            fb.a.sendEmailVerification(state.user).then(function () { ev.target.textContent = "Письмо отправлено"; }, function (e) { toast(errText(e)); }); } })));
       }
+      box.append(prof);
+
       var mineIds = Object.keys(state.claims);
-      box.append(el("h2", { text: "Мои страницы" }));
-      if (!mineIds.length) box.append(el("p", { class: "c-hint", text: "Пока нет. Откройте свою страницу в каталоге и нажмите «Это моя страница». После подтверждения она станет вашим кабинетом: фото и описание общие, а ссылкой на страницу можно делиться." }));
+      var pages = accBlock("Мои страницы", { id: "acc-pages", count: mineIds.length, sub: "Страницы каталога, которые вы ведёте: фото, описание и ссылки." });
+      if (!mineIds.length) pages.append(accEmpty("Пока нет. Откройте свою страницу в каталоге и нажмите «Это моя страница». После подтверждения она станет вашим кабинетом: фото и описание общие, а ссылкой на страницу можно делиться."));
       else {
         var ul = el("div", { class: "my-pages" });
         mineIds.forEach(function (pid) {
@@ -3141,80 +3171,110 @@
               profileEditor(pid, pr, "", true, function () { loadMine().then(draw); })) : null);
           ul.append(card);
         });
-        box.append(ul);
+        pages.append(ul);
       }
+      box.append(pages);
+
       if (isStaff()) {
         var myRights = [];
         if (can("catalog")) myRights.push("правка каталога");
         if (can("submissions")) myRights.push("заявки с сайта");
         if (can("reports")) myRights.push("жалобы на комментарии");
         if (can("photos")) myRights.push("проверка фото");
-        box.append(el("div", { class: "adm-entry" },
-          el("div", { class: "adm-entry-t" }, roleLabel(state.role)),
-          el("p", { class: "c-hint", text: myRights.length ? "Ваши права: " + myRights.join(", ") + ". Всё это — в кабинете." : "Права пока не выданы. Попросите администратора отметить нужные." }),
-          el("div", { class: "c-row" },
-            el("a", { class: "btn btn-s", href: ROOT + "admin/", text: "Кабинет" }),
-            can("catalog") ? el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/", text: "Добавить номер или концерт" }) : null)));
+        var role = accBlock(state.admin ? "Права администратора" : "Права редактора", {
+          id: "acc-role", className: "acc-block--role",
+          sub: myRights.length ? "Доступно: " + myRights.join(", ") + "." : "Права пока не выданы. Попросите администратора отметить нужные."
+        });
+        role.append(el("div", { class: "acc-actions" },
+          el("a", { class: "btn btn-s", href: ROOT + "admin/", text: "Панель правки" }),
+          can("catalog") ? el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/", text: "Добавить номер или концерт" }) : null));
+        box.append(role);
       }
+
       if (state.admin) {
-        box.append(el("h2", { text: "Заявки на подтверждение" }));
-        if (!pending.length) box.append(el("p", { class: "c-hint", text: "Новых заявок нет." }));
+        var pb = accBlock("Заявки на подтверждение", { id: "acc-pending", count: pending.length, sub: "Кто просит подтвердить страницу каталога. Проверьте, что это тот человек." });
+        if (!pending.length) pb.append(accEmpty("Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь."));
         else {
-          var pl = el("ul", { class: "acc-list" });
+          var pl = el("ul", { class: "acc-rows" });
           pending.forEach(function (c) {
-            pl.append(el("li", null, el("a", { href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }), " ← аккаунт «" + c.name + "» ",
-              el("button", { type: "button", class: "btn btn-s", text: "Подтвердить", onclick: function () { approveClaim(c.id, c.uid).then(reload); } }), " ",
-              el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () { fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } })));
+            pl.append(el("li", { class: "acc-item" },
+              el("div", { class: "acc-item-main" },
+                el("a", { class: "acc-item-t", href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }),
+                el("span", { class: "acc-item-s", text: "аккаунт «" + accName(c.name) + "»" })),
+              el("div", { class: "acc-item-acts" },
+                el("button", { type: "button", class: "btn btn-s", text: "Подтвердить", onclick: function () { approveClaim(c.id, c.uid).then(reload); } }),
+                el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () { fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } }))));
           });
-          box.append(pl);
+          pb.append(pl);
         }
-        box.append(el("h2", { text: "Спорные страницы" }));
-        if (!appeals.length) box.append(el("p", { class: "c-hint", text: "Апелляций нет. Апелляция появляется, когда человек считает, что страница принадлежит ему, хотя на неё уже подана заявка с другого аккаунта." }));
+        box.append(pb);
+
+        var ab = accBlock("Спорные страницы", { id: "acc-appeals", count: appeals.length, sub: "Человек считает, что страница его, хотя заявка уже подана с другого аккаунта." });
+        if (!appeals.length) ab.append(accEmpty("Спорных страниц нет."));
         else {
-          var al0 = el("ul", { class: "acc-list" });
+          var al0 = el("ul", { class: "acc-rows" });
           appeals.forEach(function (a) {
             var owner = pending.concat(approved).filter(function (c) { return c.id === a.id; })[0];
-            al0.append(el("li", null, el("a", { href: ROOT + "p/" + a.id + "/", text: nameOf(a.id) }),
-              " ← апелляция «" + a.name + "»" + (a.email ? " (" + a.email + ")" : ""),
-              owner ? " · сейчас заявлена «" + owner.name + "»" : "",
-              el("br"),
-              el("button", { type: "button", class: "btn btn-s", text: "Передать страницу", onclick: function () {
-                if (!confirm("Передать «" + nameOf(a.id) + "» аккаунту «" + a.name + "»? Прежняя заявка будет заменена.")) return;
-                transferClaim(a.id, a).catch(function (e) { toast(errText(e)); });
-              } }), " ",
-              el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () {
-                fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(reload, function (e) { toast(errText(e)); });
-              } })));
+            var meta = "апелляция «" + accName(a.name) + "»" + (a.email ? " · " + a.email : "") + (owner ? " · сейчас заявлена «" + accName(owner.name) + "»" : "");
+            al0.append(el("li", { class: "acc-item" },
+              el("div", { class: "acc-item-main" },
+                el("a", { class: "acc-item-t", href: ROOT + "p/" + a.id + "/", text: nameOf(a.id) }),
+                el("span", { class: "acc-item-s", text: meta })),
+              el("div", { class: "acc-item-acts" },
+                el("button", { type: "button", class: "btn btn-s", text: "Передать страницу", onclick: function () {
+                  if (!confirm("Передать «" + nameOf(a.id) + "» аккаунту «" + accName(a.name) + "»? Прежняя заявка будет заменена.")) return;
+                  transferClaim(a.id, a).catch(function (e) { toast(errText(e)); });
+                } }),
+                el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () {
+                  fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(reload, function (e) { toast(errText(e)); });
+                } }))));
           });
-          box.append(al0);
+          ab.append(al0);
         }
-        box.append(el("h2", { text: "Подтверждённые страницы" }));
-        if (!approved.length) box.append(el("p", { class: "c-hint", text: "Пока нет." }));
+        box.append(ab);
+
+        var apb = accBlock("Подтверждённые страницы", { id: "acc-approved", count: approved.length, sub: "Страницы, к которым уже открыт доступ. Здесь можно отозвать доступ." });
+        if (!approved.length) apb.append(accEmpty("Подтверждённых страниц пока нет."));
         else {
-          var al = el("ul", { class: "acc-list" });
+          var al = el("ul", { class: "acc-rows" });
           approved.forEach(function (c) {
-            al.append(el("li", null, el("a", { href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }), " ← «" + c.name + "» ",
-              el("button", { type: "button", class: "linkbtn", text: "Отозвать", onclick: function () { if (confirm("Отозвать доступ у «" + c.name + "»?")) fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } })));
+            al.append(el("li", { class: "acc-item" },
+              el("div", { class: "acc-item-main" },
+                el("a", { class: "acc-item-t", href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }),
+                el("span", { class: "acc-item-s", text: "аккаунт «" + accName(c.name) + "»" })),
+              el("div", { class: "acc-item-acts" },
+                el("button", { type: "button", class: "linkbtn", text: "Отозвать", onclick: function () { if (confirm("Отозвать доступ у «" + accName(c.name) + "»?")) fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } }))));
           });
-          box.append(al);
+          apb.append(al);
         }
-        box.append(el("h2", { text: "Список людей и номеров" }),
-          el("p", { class: "c-hint", text: "Сервис узнаёт постановщиков и замыкающих из таблицы. После правок в таблице и обновления сайта нажмите кнопку, чтобы передать ему новый список. Это нужно, например, когда добавили нового постановщика или замыкающего." }),
+        box.append(apb);
+
+        var sb = accBlock("Список людей и номеров", { id: "acc-sync", sub: "Сервис узнаёт постановщиков и замыкающих из таблицы. Нажмите кнопку после правок в таблице и обновления сайта — например, когда добавили нового человека." });
+        sb.append(el("div", { class: "acc-actions" },
           el("button", { type: "button", class: "btn", text: "Обновить список", onclick: function (ev) {
             ev.target.disabled = true; syncMsg = "Обновляем…"; draw();
             sync(true).then(function (m) { syncMsg = m; }, function (e) { syncMsg = errText(e); }).then(draw);
-          } }), el("p", { class: "msg", text: syncMsg, hidden: !syncMsg }),
-          el("h2", { text: "Самое обсуждаемое и оценки" }),
-          el("p", { class: "c-hint", text: "Счётчики комментариев и итоги оценок по номерам ведутся сами. Если они разошлись с жизнью (после обновления правил базы, после ручного удаления в консоли, при первом запуске), нажмите кнопку: сервис один раз прочитает все видимые комментарии и все оценки сайта и пересчитает итоги. Это самое дорогое действие для бесплатного лимита Firebase (50 000 чтений в сутки), поэтому не чаще раза в неделю." }),
-          el("p", { class: "c-hint", text: recountWhen() }),
+          } })));
+        sb.append(el("p", { class: "msg", text: syncMsg, hidden: !syncMsg }));
+        box.append(sb);
+
+        var bb = accBlock("Самое обсуждаемое и оценки", { id: "acc-buzz", sub: "Счётчики комментариев и итоги оценок по номерам ведутся сами. Если они разошлись с жизнью — пересчитайте." });
+        bb.append(el("p", { class: "acc-note", text: "Один пересчёт читает все видимые комментарии и все оценки сайта. Это самое дорогое действие для бесплатного лимита Firebase (50 000 чтений в сутки) — не чаще раза в неделю." }));
+        bb.append(el("p", { class: "c-hint", text: recountWhen() }));
+        bb.append(el("div", { class: "acc-actions" },
           el("button", { type: "button", class: "btn", text: "Пересчитать обсуждаемое и оценки", onclick: function (ev) {
             if (!confirm("Сервис прочитает все видимые комментарии и все оценки сайта. Чем их больше, тем больше расход бесплатного лимита чтений. " + recountWhen() + " Пересчитать сейчас?")) return;
             ev.target.disabled = true; buzzMsg = "Считаем…"; draw();
             recountBuzz().then(function (m) { buzzMsg = m; }, function (e) { buzzMsg = errText(e); }).then(function () { cdrop("hot:"); draw(); });
-          } }), el("p", { class: "msg", text: buzzMsg, hidden: !buzzMsg }));
+          } })));
+        bb.append(el("p", { class: "msg", text: buzzMsg, hidden: !buzzMsg }));
+        box.append(bb);
       }
-      box.append(el("h2", { text: "Выход" }),
-        el("button", { type: "button", class: "btn btn-s", text: "Выйти из аккаунта", onclick: signOut }));
+
+      var acc = accBlock("Аккаунт", { id: "acc-account", sub: "Вы вошли как " + (state.user.email || myName()) + ". Здесь можно выйти из аккаунта на этом устройстве." });
+      acc.append(el("div", { class: "acc-actions" },
+        el("button", { type: "button", class: "btn btn-s btn-out", text: "Выйти из аккаунта", onclick: signOut })));
+      box.append(acc);
     }
     function reload() { loadMe(state.user, true).then(loadAdmin).then(loadMine).then(draw); }
     views.push(function () {
