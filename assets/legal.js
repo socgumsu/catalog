@@ -69,7 +69,7 @@
       el("p", { class: "cookie-text" }, [
         el("b", { text: "Мы используем cookie. " }),
         link("cookies/", "Подробнее"),
-        ". ",
+        " · ",
         el("button", { class: "cookie-more", type: "button", text: "Настроить", onclick: function () { openSettings(); } })
       ]),
       el("div", { class: "cookie-actions" }, [
