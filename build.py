@@ -1717,8 +1717,11 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         CON_KEYS = ("name", "date", "video", "video2", "about", "cover", "topic", "season", "year", "ctype", "playlist")
         # id связанных номеров («другое исполнение») — для формы дополнения на /add/
         rel_ids = {}
+        reh_ids = {}
         for _n in numbers.values():
             rel_ids[_n["id"]] = [{"id": x["n"]["id"], "caption": x.get("caption") or ""} for x in (_n.get("related") or []) if (x or {}).get("n")]
+            reh_ids[_n["id"]] = [l["url"] for l in (_n.get("materials", {}).get("links") or [])
+                                 if "репет" in norm(l.get("label") or "") and l.get("url")]
         admin_numbers = []
         for r in admin_raw["numbers"]:
             nid = admin_raw["number_ids"].get(r["_row"])
@@ -1728,6 +1731,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             rec.update({k: av(r.get(k)) for k in NUM_KEYS})
             rec["url"] = f"../n/{nid}/"
             rec["related"] = rel_ids.get(nid, [])
+            rec["rehearsal"] = reh_ids.get(nid, [])
             admin_numbers.append(rec)
         admin_concerts = []
         for r in admin_raw["concerts"]:

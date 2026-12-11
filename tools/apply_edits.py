@@ -626,6 +626,24 @@ def apply_submission(sheet_id, token, sub, cache):
             if err:
                 return err
             used.append("связанный номер")
+        reh = fields.get("rehearsal") or []
+        if isinstance(reh, str):
+            reh = re.split(r"[\s,;]+", reh)
+        if reh:
+            target = str(sub.get("targetId") or "").strip()
+            for u in reh:
+                u = str(u).strip()
+                if not u:
+                    continue
+                if not re.match(r"^https?://\S+$", u):
+                    return f"репетиция «{u}» — нужна ссылка с https://"
+                err, _ = append_row(sheet_id, token, "Доп. материалы", {
+                    "scope": "Номер", "target": target, "mtype": "Ссылка",
+                    "url": u, "caption": "Репетиция",
+                }, cache)
+                if err:
+                    return err
+            used.append("репетиции")
         if not used:
             return "в заявке нет ссылок"
         journal_sub(sheet_id, token, sub, used)

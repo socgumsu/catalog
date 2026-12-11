@@ -37,7 +37,7 @@
         <div class="stage-empty">
           <p class="stage-empty-t">Запись появится, когда её добавят</p>
           <p class="stage-empty-s">Обложка уже есть. Запись, таймкод и фото можно добавить через заявку.</p>
-          <a class="btn btn-s" href="{{ root or './' }}add/?n={{ n.id }}">Дополнить номер</a>
+          <a class="btn btn-s" data-inline-add href="{{ root or './' }}add/?n={{ n.id }}">Дополнить номер</a>
         </div>
         {% endif %}
       </div>
@@ -64,7 +64,7 @@
           <div class="share-box pop-panel" id="share-box" role="dialog" aria-label="Поделиться номером" hidden></div>
         </div>
         {% if firebase and not n.needs_desc %}
-        <a class="add-btn add-btn-s num-add" id="num-add" href="{{ root or './' }}add/{% if n.needs_fill %}#patch={{ n.id }}{% endif %}">{{ 'Дополнить работу направления' if n.offstage else 'Дополнить номер' }}</a>
+        <a class="add-btn add-btn-s num-add" id="num-add" data-inline-add href="{{ root or './' }}add/{% if n.needs_fill %}#patch={{ n.id }}{% endif %}">{{ 'Дополнить работу направления' if n.offstage else 'Дополнить номер' }}</a>
         {% endif %}
         {% if firebase %}<div id="pl-add" class="pl-add" data-number="{{ n.id }}"></div>{% endif %}
       </div>
@@ -146,7 +146,7 @@
   {% if firebase and n.needs_desc %}
   <section class="num-more{% if n.offstage %} num-more-off{% endif %}">
     <p class="num-more-t">У номера пока нет описания — расскажите, о чём он и чем запомнился зрителям.</p>
-    <a class="add-btn" id="num-add-low" href="{{ root or './' }}add/{% if n.needs_fill %}#patch={{ n.id }}{% endif %}">{{ 'Дополнить работу направления' if n.offstage else 'Дополнить номер' }}</a>
+    <a class="add-btn" id="num-add-low" data-inline-add href="{{ root or './' }}add/{% if n.needs_fill %}#patch={{ n.id }}{% endif %}">{{ 'Дополнить работу направления' if n.offstage else 'Дополнить номер' }}</a>
   </section>
   {% endif %}
 </article>
