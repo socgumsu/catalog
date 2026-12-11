@@ -43,6 +43,26 @@
   var fold = document.getElementById("performers");
   if (fold && window.matchMedia && window.matchMedia("(max-width:820px)").matches) fold.removeAttribute("open");
 
+  var HERO_FADE = 2500; // мс: плавная смена фото на главной
+  /* Новый кадр проявляется поверх старого: без белой вспышки и рывка. */
+  function fadeHero(img, src, id) {
+    if (reduceMotion) { img.src = src; img.setAttribute("data-hero", id); return; }
+    var next = document.createElement("img");
+    next.className = "hero3-bg hero3-bg-next";
+    next.alt = "";
+    next.decoding = "async";
+    next.src = src;
+    next.style.opacity = "0";
+    next.style.transition = "opacity " + HERO_FADE + "ms ease";
+    img.parentNode.insertBefore(next, img.nextSibling);
+    void next.offsetWidth;
+    requestAnimationFrame(function () { next.style.opacity = "1"; });
+    setTimeout(function () {
+      img.src = src;
+      img.setAttribute("data-hero", id);
+      if (next.parentNode) next.parentNode.removeChild(next);
+    }, HERO_FADE + 120);
+  }
   function initHero() {
   var img = document.getElementById("hero-bg"), data = document.getElementById("hero-json");
   if (!img || !data) return;
@@ -61,7 +81,7 @@
   }
   if (pick && pick !== img.getAttribute("data-hero")) {
     var pre = new Image();
-    pre.onload = function () { img.src = root + "img/" + pick + "/cover.webp"; };
+    pre.onload = function () { fadeHero(img, root + "img/" + pick + "/cover.webp", pick); };
     pre.src = root + "img/" + pick + "/cover.webp";
   }
 }

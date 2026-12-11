@@ -1493,6 +1493,7 @@ body.lb-on{overflow:hidden}
 /* ---------- вариант 3 «Кинозал»: широкий кадр-герой, воздух, янтарный акцент ---------- */
 .hero3{position:relative;margin:20px 0 8px;border-radius:14px;overflow:hidden;min-height:clamp(300px,42vw,430px);display:flex;align-items:flex-end;background:var(--coal)}
 .hero3-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.52) saturate(.92)}
+.hero3-bg-next{will-change:opacity}
 .hero3-shade{position:absolute;inset:0;background:linear-gradient(100deg,rgba(9,5,0,.95) 32%,rgba(9,5,0,.3))}
 .hero3-in{position:relative;z-index:2;padding:clamp(24px,4vw,46px);max-width:min(680px,100%)}
 .hero3-kick{margin:0 0 14px;font-family:var(--font-text);font-size:var(--fs-13);letter-spacing:.2em;text-transform:uppercase;color:var(--ember-hi);font-weight:600}
