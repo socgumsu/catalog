@@ -486,6 +486,7 @@
   function signOut() { cdrop("me:"); cdrop("ua:"); return fb.a.signOut(fb.auth); }
 
   var avatars = {};   // uid → картинка (строка) или "" если фото нет
+  var avatarsBig = {}; // uid → крупное фото (300 px) для страницы человека; маленькое — в avatars
   var avatarStatus = {}; // uid → "pending" | "approved" | "rejected"
   var avatarPending = {}; // uid → фото на проверке: видно только владельцу
   var nicks = {};     // uid → ник из кабинета или "" (если не менялся)
@@ -599,7 +600,7 @@
       for (var i = 0; i < need.length; i += 30) {
         (function (chunk) {
           jobs.push(fb.f.getDocs(fb.f.query(fcol("users"), fb.f.where(fb.f.documentId(), "in", chunk))).then(function (s) {
-            var got = {}, gotN = {}, gotM = {}, gotL = {};
+            var got = {}, gotBig = {}, gotN = {}, gotM = {}, gotL = {};
             s.forEach(function (d) {
               var x = d.data(), st = x.avatarStatus || "approved";
               avatarStatus[d.id] = st;
@@ -608,9 +609,14 @@
                 avatarPending[d.id] = st === "pending" ? (x.avatarBig || x.avatar || "") : "";
               }
               got[d.id] = st === "approved" ? (x.avatar || "") : "";
+              gotBig[d.id] = st === "approved" ? (x.avatarBig || x.avatar || "") : "";
               gotN[d.id] = x.nick || ""; gotM[d.id] = x.name || ""; gotL[d.id] = x.links || {};
             });
-            chunk.forEach(function (u) { useUser(u, got[u], gotN[u], gotM[u], gotL[u], avatarStatus[u]); putUA(u); });
+            chunk.forEach(function (u) {
+              useUser(u, got[u], gotN[u], gotM[u], gotL[u], avatarStatus[u]);
+              if (gotBig[u]) avatarsBig[u] = gotBig[u];
+              putUA(u);
+            });
           }, function () { chunk.forEach(function (u) { if (avatars[u] === undefined) useUser(u, "", "", "", {}); }); }));
         })(need.slice(i, i + 30));
       }
@@ -697,7 +703,7 @@
      не затирает: снимок, загруженный администратором, остаётся запасным. */
   function ownProfile(pid) {
     return profileCached(pid).then(function (p) {
-      var a = state.user && (avatars[state.user.uid] || "") || "";
+      var a = state.user && (avatarsBig[state.user.uid] || avatars[state.user.uid] || "") || "";
       if (!a || (p && (p.avatar || "") === a)) return p;
       return writeProfile(pid, { avatar: a }).then(function () { return profileCached(pid, true); }, function () { return p; });
     });
@@ -708,7 +714,7 @@
     return fb.f.updateDoc(fdoc("claims/" + pid), { status: "approved" }).then(function () {
       cdrop("me:"); cdrop("pub:"); cdrop("admin:");
       return Promise.all([loadAvatars([uid], true), profileCached(pid, true)]).then(function () {
-        var a = avatars[uid];
+        var a = avatarsBig[uid] || avatars[uid];
         if (a) return writeProfile(pid, { avatar: a });
       }).catch(function () { });
     });
@@ -2065,9 +2071,9 @@
         }
         linkEl.hidden = false;
       }
-      /* фото одно: у подтверждённой страницы всегда показываем фото аккаунта, даже если
-         в профиле остался старый снимок; профиль — запасной вариант, если у аккаунта фото нет */
-      var av = (approved() && avatars[claim.uid]) || (profile && profile.avatar) || "";
+      /* фото одно: страница хранит крупную копию (profiles.avatar), аккаунт — маленькую.
+         Если копии ещё нет, показываем фото аккаунта; старое фото владелец заменяет при заходе. */
+      var av = (profile && profile.avatar) || (approved() && (avatarsBig[claim.uid] || avatars[claim.uid])) || "";
       if (avatarEl) { if (av) { avatarEl.src = av; avatarEl.hidden = false; } else avatarEl.hidden = true; }
       var socEl = document.getElementById("p-social");
       if (socEl) {
