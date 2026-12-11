@@ -487,6 +487,7 @@
 
   var avatars = {};   // uid → картинка (строка) или "" если фото нет
   var avatarStatus = {}; // uid → "pending" | "approved" | "rejected"
+  var avatarPending = {}; // uid → фото на проверке: видно только владельцу
   var nicks = {};     // uid → ник из кабинета или "" (если не менялся)
   var realNames = {}; // uid → имя аккаунта (публичное поле users/{uid}.name)
   var userLinks = {};     // uid → ссылки на соцсети { vk, tg, ig, yt, web }
@@ -498,7 +499,7 @@
     var n = name || "Без имени", pn = pid && peopleNames[pid];
     return pn && nrm(pn) !== nrm(n) ? n + " (" + pn + ")" : n;
   }
-  function putUA(u) { cput("ua:" + u, { a: avatars[u] || "", n: nicks[u] || "", m: realNames[u] || "", l: userLinks[u] || {} }); }
+  function putUA(u) { cput("ua:" + u, { a: avatars[u] || "", s: avatarStatus[u] || "", n: nicks[u] || "", m: realNames[u] || "", l: userLinks[u] || {} }); }
 
   /* Приглашение редактора: администратор пишет в invites/{e-mail}, а человек при входе сам
      заводит себе запись admins/{uid} и стирает приглашение. Так права выдаются без консоли Firebase. */
@@ -550,7 +551,7 @@
           var o = {}; s.forEach(function (d) { o[d.id] = d.data(); }); return o;
         });
       }).then(function (v) { state.claims = v || {}; }, function () { }),
-      loadAvatars([uid], fresh)
+      loadAvatars([uid], true)   /* статус фото меняется после проверки: читаем его при каждом входе */
     ]).then(function () {
       state.ready = true;
       /* публичное имя аккаунта нужно, чтобы у страницы пользователя было имя, даже если он ещё ничего не писал */
@@ -577,7 +578,10 @@
     }
     return staticUsersJob;
   }
-  function useUser(u, a, n, m, l) { avatars[u] = a || ""; nicks[u] = n || ""; realNames[u] = m || ""; userLinks[u] = l || {}; }
+  function useUser(u, a, n, m, l, s) {
+    avatars[u] = a || ""; nicks[u] = n || ""; realNames[u] = m || ""; userLinks[u] = l || {};
+    if (s !== undefined) avatarStatus[u] = s || "";
+  }
   /* фото пользователей: users/{uid}.avatar, маленькая картинка. Из avatars.json, при промахе — из базы одним запросом. */
   function loadAvatars(uids, fresh) {
     return loadStaticUsers().then(function (fixed) {
@@ -585,9 +589,9 @@
       uids.forEach(function (u) {
         if (!u || (!fresh && avatars[u] !== undefined)) return;
         var hit = fresh ? null : cget("ua:" + u, TTL.avatar);
-        if (hit) { useUser(u, hit.v.a, hit.v.n, hit.v.m, hit.v.l); return; }
+        if (hit) { useUser(u, hit.v.a, hit.v.n, hit.v.m, hit.v.l, hit.v.s); return; }
         var f = fixed[u];
-        if (f && !fresh) { useUser(u, f.a, f.n, f.m, f.l); putUA(u); return; }
+        if (f && !fresh) { useUser(u, f.a, f.n, f.m, f.l, f.s); putUA(u); return; }
         if (need.indexOf(u) === -1) need.push(u);
       });
       if (!need.length) return;
@@ -599,10 +603,14 @@
             s.forEach(function (d) {
               var x = d.data(), st = x.avatarStatus || "approved";
               avatarStatus[d.id] = st;
+              /* фото на проверке владелец видит у себя, остальные — только после одобрения */
+              if (state.user && state.user.uid === d.id) {
+                avatarPending[d.id] = st === "pending" ? (x.avatarBig || x.avatar || "") : "";
+              }
               got[d.id] = st === "approved" ? (x.avatar || "") : "";
               gotN[d.id] = x.nick || ""; gotM[d.id] = x.name || ""; gotL[d.id] = x.links || {};
             });
-            chunk.forEach(function (u) { useUser(u, got[u], gotN[u], gotM[u], gotL[u]); putUA(u); });
+            chunk.forEach(function (u) { useUser(u, got[u], gotN[u], gotM[u], gotL[u], avatarStatus[u]); putUA(u); });
           }, function () { chunk.forEach(function (u) { if (avatars[u] === undefined) useUser(u, "", "", "", {}); }); }));
         })(need.slice(i, i + 30));
       }
@@ -717,7 +725,7 @@
         b.set(fdoc("users/" + u.uid), { avatar: r[0], avatarStatus: "pending", avatarBig: r[1], updatedAt: fb.f.serverTimestamp() }, { merge: true });
         bumpUsage(b, "m", cur, "avatars");
         return b.commit().then(function () {
-          avatars[u.uid] = ""; avatarStatus[u.uid] = "pending"; putUA(u.uid); cdrop("comments:");
+          avatars[u.uid] = ""; avatarStatus[u.uid] = "pending"; avatarPending[u.uid] = r[1]; putUA(u.uid); cdrop("comments:");
           toast("Фото отправлено на проверку администратору. После одобрения появится у комментариев и на вашей странице.");
         }).then(function () { refreshViews(); return r[1]; });
       });
@@ -726,7 +734,7 @@
   function clearMyAvatar() {
     var u = state.user;
     return fb.f.setDoc(fdoc("users/" + u.uid), { avatar: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() }, { merge: true }).then(function () {
-      avatars[u.uid] = ""; avatarStatus[u.uid] = ""; putUA(u.uid); cdrop("comments:");
+      avatars[u.uid] = ""; avatarStatus[u.uid] = ""; avatarPending[u.uid] = ""; putUA(u.uid); cdrop("comments:");
       return Promise.all(approvedPids().map(function (pid) { return writeProfile(pid, { avatar: "" }); }));
     }).then(function () { refreshViews(); });
   }
@@ -801,7 +809,7 @@
       (own ? avatarLimitLeft() : Promise.resolve()).then(function () { return cropDialog(f); }).then(function (blob) {
         if (own) {
           note(wrap, "Загружаем…");
-          return setMyAvatar(blob).then(function (big) { avatar = big; prev.src = big; prev.hidden = false; note(wrap, "Фото сохранено.", "ok"); done && done(); });
+          return setMyAvatar(blob).then(function (big) { avatar = big; prev.src = big; prev.hidden = false; note(wrap, "Фото отправлено на проверку.", "ok"); done && done(); });
         }
         return shrink(blob).then(function (data) { avatar = data; prev.src = data; prev.hidden = false; });
       }).catch(function (e) {
@@ -3106,13 +3114,19 @@
         });
       } });
       var on = approvedPids().length ? " и на вашей странице" : "";
-      wrap.append(avatarNode(u.uid, myName(), "l"),
+      var st = avatarStatus[u.uid] || "";
+      var shown = avatars[u.uid] || (st === "pending" ? (avatarPending[u.uid] || "") : "");
+      wrap.append(shown
+          ? el("img", { class: "avatar avatar-l" + (st === "pending" ? " avatar-pending" : ""), src: shown, alt: "" })
+          : avatarNode(u.uid, myName(), "l"),
         el("div", null,
-          el("button", { type: "button", class: "btn btn-s", text: avatars[u.uid] ? "Заменить фото" : "Загрузить фото", onclick: function () { file.click(); } }),
-          avatars[u.uid] && el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () { clearMyAvatar().then(loadMine).then(draw, function (e) { note(wrap, errText(e), "err"); }); } }),
-          el("p", { class: "c-hint", text: "Фото видно рядом с вашими комментариями" + on + ". Менять фото можно до " + LIM.avatars + " раз в месяц. Подойдёт любая картинка, она сожмётся и обрежется до квадрата." }),
-          avatarStatus[state.user.uid] === "pending" ? el("p", { class: "c-hint", text: "Фото на проверке: администратор увидит его в кабинете и одобрит или отклонит. Пока оно нигде не показывается." }) : null,
-          avatarStatus[state.user.uid] === "rejected" ? el("p", { class: "c-hint", text: "Фото отклонено модератором — загрузите другое." }) : null),
+          el("button", { type: "button", class: "btn btn-s", text: avatars[u.uid] ? "Заменить фото" : st === "pending" ? "Выбрать другое" : "Загрузить фото", onclick: function () { file.click(); } }),
+          (avatars[u.uid] || st === "pending") && el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () { clearMyAvatar().then(loadMine).then(draw, function (e) { note(wrap, errText(e), "err"); }); } }),
+          st === "pending"
+            ? el("p", { class: "c-hint", text: "Фото на проверке: администратор увидит его в кабинете и одобрит или отклонит. Пока оно видно только вам." })
+            : el("p", { class: "c-hint", text: "Фото видно рядом с вашими комментариями" + on + ". Менять фото можно до " + LIM.avatars + " раз в месяц. Подойдёт любая картинка, она сожмётся и обрежется до квадрата." }),
+          st === "pending" && state.admin ? el("p", { class: "c-hint" }, "Проверить можно в ", el("a", { href: ROOT + "admin/", text: "правке каталога" }), ".") : null,
+          st === "rejected" ? el("p", { class: "c-hint", text: "Фото отклонено модератором — загрузите другое." }) : null),
         file);
       return wrap;
     }
@@ -4796,7 +4810,7 @@
     var A = { tab: "numbers", q: "", qBy: {}, open: {}, listHost: null, data: null, dataErr: false, cur: null, busy: false,
               meta: null, metaErr: false, queue: [], queueErr: false,
               subs: [], subsErr: false, subsBusy: false, reports: [], reportsErr: false, userPhotos: [], photosErr: false,
-              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false };
+              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false, booted: "" };
 
     /* свернуть/развернуть секцию админки, сохраняя состояние между перерисовками */
     function foldSection(id, title, opts) {
@@ -5054,7 +5068,7 @@
         if (u.status !== "rejected") acts.append(el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отклонить", onclick: function () { rejectUserAvatar(u); } }));
         acts.append(el("button", { type: "button", class: "linkbtn", text: "Убрать", onclick: function () { if (confirm("Убрать фото совсем?")) removeUserAvatar(u.uid); } }));
         wrap.append(el("div", { class: "adm-ava adm-ava-" + u.status },
-          u.avatar ? el("img", { class: "adm-ava-img", src: u.avatar, alt: "" }) : el("span", { class: "adm-ava-img adm-ava-none", text: "—" }),
+          (u.avatar || (u.status === "pending" && u.avatarBig)) ? el("img", { class: "adm-ava-img", src: u.status === "pending" ? (u.avatarBig || u.avatar) : u.avatar, alt: "" }) : el("span", { class: "adm-ava-img adm-ava-none", text: "—" }),
           el("span", { class: "adm-ava-nm", text: u.name || u.nick || u.uid }),
           el("span", { class: "c-hint", text: u.status === "pending" ? "ждёт проверки" : u.status === "rejected" ? "отклонено" + (u.rejects ? " · всего " + u.rejects : "") : "одобрено" }),
           acts));
@@ -5398,7 +5412,7 @@
       if (can("submissions")) cells.push(cell((A.subs || []).filter(function (s) { return s.status === "new"; }).length, "новые заявки", "ждут проверки"));
       if (can("catalog")) cells.push(cell((A.queue || []).filter(function (q) { return q.status === "new"; }).length, "правки в очереди", "уйдут при сборке"));
       if (can("reports")) cells.push(cell((A.reports || []).filter(function (r) { return r.status === "new"; }).length, "жалобы", "на разбор"));
-      if (can("photos")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "оранжевые ниже"));
+      if (can("photos")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "в разделе «Фото пользователей»"));
       var ov = el("div", { class: "adm-ov" });
       cells.forEach(function (c) { ov.append(c); });
       f.body.append(ov);
@@ -5599,6 +5613,12 @@
 
     function draw() {
       clear(box);
+      /* вход пришёл после запуска страницы: разделы админки ещё не читались */
+      if (!state.user) A.booted = "";
+      else if (state.ready && isStaff() && A.booted !== state.user.uid) {
+        A.booted = state.user.uid;
+        reload();
+      }
       if (window.SGSlow && window.SGSlow.done && state.ready) window.SGSlow.done();
       if (!state.ready) { box.append(loadingState("Проверяем вход…")); return; }
       if (!state.user) {
@@ -5648,7 +5668,7 @@
       } else {
         var tabTitles = { numbers: "Номера", concerts: "Концерты", people: "Люди" };
         var totalItems = items().length;
-        var listFold = foldSection("list-" + A.tab, tabTitles[A.tab] + " каталога", { open: true, count: totalItems });
+        var listFold = foldSection("list-" + A.tab, tabTitles[A.tab] + " каталога", { open: false, count: totalItems });
         var slotEl = el("div", { class: "adm-list-slot", id: "adm-list-slot" });
         slotEl.append(renderList());
         listFold.body.append(slotEl);
@@ -5666,7 +5686,6 @@
     }
 
     views.push(draw);
-    reload();
   }
 
   /* ------------------------------------------------------------ запуск */
