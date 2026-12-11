@@ -4404,9 +4404,23 @@
       return doc;
     }
     function afterSubmitMsg() {
-      if (state.admin) return "Принято автоматически: вы администратор. Нажмите «Собрать сайт сейчас» в кабинете — изменения появятся на сайте.";
-      if (can("submissions")) return "Принято автоматически: у вас есть право принимать заявки. Сайт пересоберётся сам в течение 10 минут.";
       return "Заявка отправлена. Администратор проверит её и обновит сайт.";
+    }
+    /* Автоматически принятая заявка (у сотрудника есть право принимать) должна сразу уехать
+       в таблицу. На страницах /add/ и /n/ метаданные сборки ещё не загружены — читаем их перед запуском. */
+    function dispatchAfterSubmit() {
+      if (!can("submissions")) return Promise.resolve("none");
+      var ready = (A.meta && A.meta.ghPat) ? Promise.resolve() : loadMeta();
+      return ready.then(function () { return dispatchBuild(); }, function () { return "fail:meta"; });
+    }
+    function finishSubmit(after) {
+      if (!can("submissions")) { toast(afterSubmitMsg()); after(); return; }
+      dispatchAfterSubmit().then(function (res) {
+        toast(res === "sent"
+          ? "Принято автоматически: сборка запущена, сайт обновится через пару минут."
+          : "Принято автоматически и ждёт сборки. Нажмите «Собрать сайт сейчас» в кабинете.");
+        after();
+      });
     }
 
     /* «Что отправится»: живёт под формой и показывает, какие поля уйдут в заявку */
@@ -4472,8 +4486,7 @@
         D.busy = false;
         D.done = true;
         try { cdrop("user:reqs:" + (state.user && state.user.uid)); } catch (e) { }
-        toast(afterSubmitMsg());
-        draw(doneTitle);
+        finishSubmit(function () { draw(doneTitle); });
       }, function (e) {
         D.busy = false;
         busyForm(form, false);
@@ -5030,8 +5043,7 @@
       Promise.all(jobs).then(function () {
         D.busy = false; D.done = true;
         try { cdrop("user:reqs:" + (state.user && state.user.uid)); } catch (e) { }
-        toast(afterSubmitMsg());
-        draw();
+        finishSubmit(function () { draw(); });
       }, function (e) {
         D.busy = false;
         busyForm(form, false);
@@ -5480,7 +5492,7 @@
     }
     function renderEditors() {
       var f = foldSection("editors", "Редакторы", { open: false, count: (A.editors || []).length });
-      f.body.append(el("p", { class: "adm-hint-text", text: "Редактор входит на сайт своим аккаунтом и видит только отмеченные разделы. Права можно менять и отзывать в любой момент — они применятся в течение десяти минут." }));
+      f.body.append(el("p", { class: "adm-hint-text", text: "Редактор входит на сайт своим аккаунтом и видит только отмеченные разделы. Права можно менять и отзывать в любой момент — они применятся сразу." }));
       if (A.editorsErr) { f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать список редакторов. Проверьте права и правила базы." })); return f.root; }
 
       var mail = el("input", { class: "adm-in", type: "email", placeholder: "почта редактора", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
@@ -5677,8 +5689,8 @@
         return dispatchBuild().then(function (res) {
           A.busy = false;
           toast(res === "sent" ? "Правка отправлена. Сайт обновится через 1–2 минуты."
-            : res === "cron" ? "Правка в очереди. Сайт пересоберётся сам в течение 10 минут."
-              : "Правка в очереди, но запустить сборку не удалось. Сайт пересоберётся сам в течение 10 минут.");
+            : res === "cron" ? "Правка в очереди. Сборка не запущена: нажмите «Собрать сайт сейчас» в блоке «Сборка сайта»."
+              : "Правка в очереди, но запустить сборку не удалось. Нажмите «Собрать сайт сейчас» в блоке «Сборка сайта».");
           A.cur = null;
           return reload();
         });
@@ -5731,7 +5743,7 @@
     }
 
     function statusChip(st) {
-      var map = { new: "в очереди", applied: "применено", error: "ошибка", approved: "принята", rejected: "отклонена", cancelled: "отменена" };
+      var map = { new: "в очереди", applied: "применено", error: "ошибка", approved: "принята · ждёт сборки", rejected: "отклонена", cancelled: "отменена" };
       return el("span", { class: "adm-chip adm-chip-" + (st || "new"), text: map[st] || st || "—" });
     }
     function fmtStamp(ts) {
@@ -5753,22 +5765,25 @@
       var ov = el("div", { class: "adm-ov" });
       cells.forEach(function (c) { ov.append(c); });
       f.body.append(ov);
-      f.body.append(el("p", { class: "c-hint", text: state.admin ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас»." : "Правки и заявки применяются сборкой сайта — она запускается сама в течение десяти минут." }));
+      f.body.append(el("p", { class: "c-hint", text: state.admin ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас»." : "Правки и заявки применяются сборкой сайта; если автосборка не подключена, её запускает администратор." }));
       return f.root;
     }
 
     function renderQueue() {
-      var f = foldSection("queue", "Очередь правок", { open: true, count: (A.queue || []).length });
+      /* В очереди — только новые и ошибочные правки. Применённые живут в «Истории правок»,
+         иначе счётчик и название раздела обманывают. */
+      var active = (A.queue || []).filter(function (q) { return q.status === "new" || q.status === "error"; });
+      var f = foldSection("queue", "Очередь правок", { open: true, count: active.length });
       if (A.queueErr) {
         f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать очередь. Проверьте права администратора и правила базы." }));
         return f.root;
       }
-      if (!A.queue.length) {
-        f.body.append(el("p", { class: "c-hint", text: "Правок пока нет. Всё, что вы сохраните выше, появится здесь." }));
+      if (!active.length) {
+        f.body.append(el("p", { class: "c-hint", text: "Правок в очереди нет. Всё, что вы сохраните выше, появится здесь; применённые — в истории ниже." }));
         return f.root;
       }
       var ul = el("ul", { class: "adm-queue-list" });
-      A.queue.forEach(function (q) {
+      active.forEach(function (q) {
         var item = adminItem(q.kind, q.targetId);
         var named = item ? (item.title || item.name || "") : "";
         var nf = q.fields ? Object.keys(q.fields).length : 0;
@@ -5790,8 +5805,8 @@
             el("span", { class: "c-hint adm-q-id", text: q.targetId || "" })),
           diffBlock(q.kind, before, q.fields),
           el("div", { class: "adm-q-foot" },
-            el("span", { class: "c-hint", text: nf + " пол." + (q.error ? " · ошибка: " + q.error : "") }),
-            right)));
+            el("span", { class: "c-hint", text: nf + " пол." + (q.error ? " · ошибка: " + q.error : "") })),
+          right));
       });
       f.body.append(ul);
       f.body.append(el("p", { class: "c-hint", text: "Сверху — что было в каталоге, снизу строки — какой станет запись после сборки." }));
@@ -5843,25 +5858,28 @@
             el("span", { class: "adm-queue-t", text: kindLabel(q.kind) + (named ? ": " + named : "") }),
             el("span", { class: "c-hint adm-q-id", text: q.targetId || "" })),
           diffBlock(q.kind, Object.keys(after).length ? after : null, prev),
-          el("div", { class: "adm-q-foot" }, el("span", { class: "c-hint", text: "сейчас → было" }), right)));
+          el("div", { class: "adm-q-foot" }, el("span", { class: "c-hint", text: "сейчас → было" })),
+          right));
       });
       f.body.append(ul);
       return f.root;
     }
 
     function renderSubs() {
-      var newN = (A.subs || []).filter(function (x) { return x.status === "new"; }).length;
-      var f = foldSection("subs", "Заявки с сайта", { open: !!newN, count: (A.subs || []).length });
+      var all = A.subs || [];
+      var fresh = all.filter(function (x) { return x.status === "new"; });
+      var waiting = all.filter(function (x) { return x.status === "approved"; });
+      var f = foldSection("subs", "Заявки с сайта", { open: !!fresh.length || !!waiting.length, count: fresh.length });
       if (A.subsErr) {
         f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать заявки. Проверьте права администратора и правила базы." }));
         return f.root;
       }
-      if (!A.subs.length) {
+      if (!all.length) {
         f.body.append(emptyState("Заявок пока нет", "Всё, что пришлют через «Добавить в каталог» или «Дополнить номер», появится здесь до проверки.",
           el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/#patch", text: "Дополнить номер" }), "✎"));
         return f.root;
       }
-      var ul = el("ul", { class: "adm-queue-list" });
+      var ul = el("ul", { class: "adm-queue-list adm-subs-list" });
       var search = el("input", { class: "c-input adm-subs-search", type: "search", placeholder: "Поиск: номер, концерт, автор, почта", "aria-label": "Поиск по заявкам" });
       search.addEventListener("input", function () {
         var q = norm(search.value);
@@ -5869,7 +5887,7 @@
           li.hidden = !!q && norm(li.getAttribute("data-s") || "").indexOf(q) < 0;
         });
       });
-      A.subs.forEach(function (s) {
+      function subRow(s) {
         var flds = s.fields || {}, keys = Object.keys(flds);
         var det = keys.map(function (k) { return fieldLabel(s.kind, k) + ": " + String(flds[k]).slice(0, 80); }).join("; ");
         var right = el("span", { class: "adm-queue-r" });
@@ -5886,14 +5904,18 @@
           title = flds.title || flds.name || flds.direction || "заявка";
         }
         ul.append(el("li", { class: "adm-queue-item", "data-s": norm([kindLabel(s.kind), title, s.concert, s.authorName, s.authorEmail, det].filter(Boolean).join(" ")) },
-          el("div", { class: "adm-q-head" },
-            el("span", { class: "adm-queue-t", text: kindLabel(s.kind) + ": " + title }),
-            el("span", { class: "c-hint", text: fmtStamp(s.createdAt) })),
+          el("div", { class: "adm-q-head" }, el("span", { class: "adm-queue-t", text: kindLabel(s.kind) + ": " + title })),
           el("span", { class: "c-hint", text: [s.concert, s.authorName, s.authorEmail].filter(Boolean).join(" · ") + (keys.length ? " · " + keys.length + " пол." : "") }),
           det ? el("span", { class: "c-hint adm-sub-det", text: det }) : null,
           right));
-      });
+      }
+      fresh.forEach(subRow);
+      if (waiting.length) {
+        ul.append(el("li", { class: "adm-sub-sep", text: "Принятые — ждут сборки" }));
+        waiting.forEach(subRow);
+      }
       f.body.append(search);
+      if (!fresh.length) f.body.append(el("p", { class: "c-hint", text: "Новых заявок нет." }));
       f.body.append(ul);
       return f.root;
     }
@@ -5908,10 +5930,17 @@
       }, { merge: true }).then(function () {
         A.subsBusy = false;
         if (status === "approved") {
-          toast("Заявка принята. Нажмите «Собрать сайт сейчас» в блоке «Сборка сайта» — она уйдёт в таблицу, и сайт обновится.");
-        } else {
-          toast("Заявка отклонена.");
+          /* Принятая заявка должна сразу уехать в таблицу: без этого она висела в разделе
+             «Заявки с сайта» до ручной сборки. При наличии токена GitHub запускаем её сами. */
+          dispatchBuild().then(function (res) {
+            toast(res === "sent"
+              ? "Заявка принята. Сборка запущена — сайт обновится через пару минут."
+              : "Заявка принята и ждёт сборки. Нажмите «Собрать сайт сейчас» в блоке «Сборка сайта».");
+            reload();
+          });
+          return;
         }
+        toast("Заявка отклонена.");
         return reload();
       }, function (e) {
         A.subsBusy = false;
@@ -6090,7 +6119,7 @@
       var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
       f.body.append(
         el("h3", { class: "adm-sub-t", text: "Сборка сайта" }),
-        el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, сайту нужен токен GitHub (право Actions: write). Вставьте его один раз — он хранится в базе и виден только администраторам. Без токена правки тоже применяются, но сборка ждёт ближайшего запуска по расписанию (до 10 минут)." }),
+        el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, сайту нужен токен GitHub (право Actions: write). Вставьте его один раз — он хранится в базе и виден только администраторам. Без токена правки тоже применяются, но сборку запускает администратор кнопкой «Собрать сайт сейчас» или ночное расписание." }),
         el("div", { class: "adm-row" }, inp,
           el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
             var v = inp.value.trim();
