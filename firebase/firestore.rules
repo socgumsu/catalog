@@ -15,6 +15,9 @@ service cloud.firestore {
     // Права редактора: catalog — правки каталога, submissions — заявки, reports — жалобы, photos — фото.
     function can(perm) { return isAdmin() || (isStaff() && perm in permsOf()); }
     function myEmail() { return request.auth.token.get('email', '').lower(); }
+    // Почта подтверждена. Без этого нельзя принять приглашение: иначе любой, кто знает
+    // приглашённый e-mail, заводит аккаунт с этим адресом и получает права редактора.
+    function verifiedEmail() { return signedIn() && request.auth.token.get('email_verified', false) == true; }
     // аккаунт — подтверждённый владелец страницы человека
     function owns(pid) {
       return signedIn()
@@ -37,6 +40,15 @@ service cloud.firestore {
     function nickOf() { return exists(userPath()) ? get(userPath()).data.get('nick', '') : ''; }
     function nameFor(nick) { return nick != '' ? nick : request.auth.token.name; }
     function linkOk(v) { return v is string && v.size() <= 200 && (v == '' || v.matches('https?://[^ ]+')); }
+    // фото к отзыву — только ссылки http(s), иначе в базе можно хранить произвольные простыни
+    function photoOk(v) { return v is string && v.size() <= 2048 && v.matches('https?://[^ ]+'); }
+    function photosOk(ps) {
+      return ps is list && ps.size() <= 3
+        && (ps.size() == 0
+          || (photoOk(ps[0])
+            && (ps.size() == 1
+              || (photoOk(ps[1]) && (ps.size() == 2 || photoOk(ps[2]))))));
+    }
     function authorOk(name) { return name == nameFor(nickOf()); }
     // комментарий считается за сегодняшний лимит: счётчик в той же записи вырос на 1, а номер за день входит в ключ
     function commentSlotOk(cid, cnt) {
@@ -49,7 +61,7 @@ service cloud.firestore {
     match /admins/{uid} {
       function invitePath() { return /databases/$(database)/documents/invites/$(myEmail()); }
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if signedIn()
+      allow create: if verifiedEmail()
         && uid == request.auth.uid
         && myEmail() != ''
         && request.resource.data.keys().hasOnly(['role', 'email', 'name', 'perms', 'addedAt'])
@@ -75,7 +87,7 @@ service cloud.firestore {
     // Приглашение редактора: администратор пишет документ с id = почта, человек при входе
     // сам заводит admins/{uid} по нему и стирает приглашение.
     match /invites/{email} {
-      allow read: if isAdmin() || (signedIn() && myEmail() != '' && myEmail() == email);
+      allow read: if isAdmin() || (verifiedEmail() && myEmail() != '' && myEmail() == email);
       allow create: if isAdmin()
         && email == email.lower()
         && request.resource.data.keys().hasOnly(['email', 'role', 'perms', 'invitedBy', 'invitedByName', 'createdAt', 'status'])
@@ -87,7 +99,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.status == 'pending';
       allow update: if isAdmin();
-      allow delete: if isAdmin() || (signedIn() && myEmail() != '' && myEmail() == email);
+      allow delete: if isAdmin() || (verifiedEmail() && myEmail() != '' && myEmail() == email);
     }
 
     // Список людей и номеров из таблицы. Обновляет администратор на странице «Кабинет».
@@ -140,6 +152,13 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['kind', 'targetId', 'number', 'concert', 'fields',
              'authorName', 'authorEmail', 'authorNick', 'authorLinks', 'uid', 'createdAt', 'status',
              'approvedBy', 'approvedAt'])
+        // служебные поля заявки тоже не безразмерные: иначе имя/почту можно раздуть до мегабайта
+        && (!('number' in request.resource.data) || (request.resource.data.number is string && request.resource.data.number.size() <= 200))
+        && (!('concert' in request.resource.data) || (request.resource.data.concert is string && request.resource.data.concert.size() <= 200))
+        && (!('authorName' in request.resource.data) || (request.resource.data.authorName is string && request.resource.data.authorName.size() <= 100))
+        && (!('authorEmail' in request.resource.data) || (request.resource.data.authorEmail is string && request.resource.data.authorEmail.size() <= 200))
+        && (!('authorNick' in request.resource.data) || (request.resource.data.authorNick is string && request.resource.data.authorNick.size() <= 60))
+        && (!('authorLinks' in request.resource.data) || (request.resource.data.authorLinks is string && request.resource.data.authorLinks.size() <= 400))
         && request.resource.data.kind is string
         && request.resource.data.kind in ['number', 'number-extra', 'number-new', 'concert-new', 'team']
         && request.resource.data.targetId is string
@@ -247,11 +266,25 @@ service cloud.firestore {
     // Фото пользователя: маленькая картинка (128 px) для комментариев. Видна всем, меняет только владелец.
     match /users/{uid} {
       allow read: if true;
+      // Своё фото можно только отправить на проверку: новый снимок обязан прийти со статусом pending,
+      // иначе владелец мог бы поставить approve сам, а старый одобренный статус остался бы на новом снимке.
       allow create: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['avatar', 'nick', 'name', 'links', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['avatar', 'avatarStatus', 'avatarBig', 'nick', 'name', 'links', 'updatedAt'])
         && request.resource.data.updatedAt == request.time
         && (!('avatar' in request.resource.data)
             || (request.resource.data.avatar is string && request.resource.data.avatar.size() <= 40000))
+        && (!('avatarStatus' in request.resource.data)
+            || (request.resource.data.avatarStatus is string
+                && request.resource.data.avatarStatus in ['', 'pending']))
+        && (!('avatarBig' in request.resource.data)
+            || (request.resource.data.avatarBig is string
+                && request.resource.data.avatarBig.size() <= 100000))
+        // снимок есть: статус pending и крупная версия для проверяющего; статус без снимка не нужен
+        && (request.resource.data.get('avatar', '') == ''
+            || (request.resource.data.get('avatarStatus', '') == 'pending'
+                && 'avatarBig' in request.resource.data))
+        && (request.resource.data.get('avatarStatus', '') != 'pending'
+            || request.resource.data.get('avatar', '') != '')
         && (!('nick' in request.resource.data)
             || (request.resource.data.nick is string && request.resource.data.nick.size() <= 40))
         && (!('name' in request.resource.data)
@@ -267,17 +300,21 @@ service cloud.firestore {
                 && linkOk(request.resource.data.links.get('web', ''))))
         // новое фото: не больше 3 в месяц; новый ник: не больше 5 в месяц
         && (request.resource.data.get('avatar', '') == ''
-            || request.resource.data.get('avatar', '') == (resource == null ? '' : resource.data.get('avatar', ''))
             || getAfter(monthPath()).data.get('avatars', 0) == prevCount(monthPath(), 'avatars') + 1)
-        && (request.resource.data.get('nick', '') == (resource == null ? '' : resource.data.get('nick', ''))
+        && (request.resource.data.get('nick', '') == ''
             || getAfter(monthPath()).data.get('renames', 0) == prevCount(monthPath(), 'renames') + 1);
-      // повторное изменение своего профиля: набор полей прежний, сравнение по изменённым ключам,
-      // чтобы запись не падала, когда фото уже проверялось и в документе есть avatarStatus
+      // Повторное изменение своего профиля: владелец не трогает статус проверки, кроме pending/'';
+      // при смене снимка статус обязан стать pending, а при очистке — пустым.
       allow update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar', 'nick', 'name', 'links', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar', 'avatarStatus', 'avatarBig', 'nick', 'name', 'links', 'updatedAt'])
         && request.resource.data.updatedAt == request.time
-        && (!('avatar' in request.resource.data)
-            || (request.resource.data.avatar is string && request.resource.data.avatar.size() <= 40000))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarStatus'])
+            || request.resource.data.avatarStatus in ['', 'pending'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarBig'])
+            || (request.resource.data.avatarBig is string
+                && request.resource.data.avatarBig.size() <= 100000))
+        && request.resource.data.get('avatar', '') is string
+        && request.resource.data.get('avatar', '').size() <= 40000
         && (!('nick' in request.resource.data)
             || (request.resource.data.nick is string && request.resource.data.nick.size() <= 40))
         && (!('name' in request.resource.data)
@@ -290,6 +327,16 @@ service cloud.firestore {
                 && linkOk(request.resource.data.links.get('ig', ''))
                 && linkOk(request.resource.data.links.get('yt', ''))
                 && linkOk(request.resource.data.links.get('web', ''))))
+        // снимок не меняется — любые правки профиля проходят; меняется — только через pending;
+        // пустой снимок означает удаление и требует пустого статуса
+        && (request.resource.data.get('avatar', '') == resource.data.get('avatar', '')
+            || request.resource.data.get('avatar', '') == ''
+            || (request.resource.data.get('avatar', '') != ''
+                && request.resource.data.get('avatarStatus', '') == 'pending'
+                && request.resource.data.get('avatarBig', '') is string
+                && request.resource.data.get('avatarBig', '').size() <= 100000))
+        && (request.resource.data.get('avatar', '') != ''
+            || request.resource.data.get('avatarStatus', '') == '')
         && (request.resource.data.get('avatar', '') == ''
             || request.resource.data.get('avatar', '') == resource.data.get('avatar', '')
             || getAfter(monthPath()).data.get('avatars', 0) == prevCount(monthPath(), 'avatars') + 1)
@@ -301,7 +348,8 @@ service cloud.firestore {
         && request.resource.data.get('avatar', '') is string
         && request.resource.data.get('avatar', '').size() <= 40000
         && request.resource.data.get('avatarStatus', '') in ['', 'pending', 'approved', 'rejected']);
-      allow delete: if signedIn() && (request.auth.uid == uid || isAdmin());
+      // Удалять свою запись нельзя: иначе delete + create обходит лимит переименований и проверку фото.
+      allow delete: if isAdmin();
     }
 
     // Счётчики лимитов: растут не больше чем на 1 за запись и не выше предела.
@@ -355,7 +403,7 @@ service cloud.firestore {
         && request.resource.data.status == 'visible'
         && request.resource.data.createdAt == request.time
         && (!('parentId' in request.resource.data) || request.resource.data.parentId is string)
-        && (!('photos' in request.resource.data) || (request.resource.data.photos is list && request.resource.data.photos.size() <= 3))
+        && (!('photos' in request.resource.data) || photosOk(request.resource.data.photos))
         && (!('authorPersonId' in request.resource.data) || owns(request.resource.data.authorPersonId));
       allow update: if (can('reports')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
