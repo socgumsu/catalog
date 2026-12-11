@@ -184,9 +184,18 @@
   var views = [];         // функции перерисовки страниц
 
   /* Роли. Администратор может всё; редактор — только те права, что выдал администратор.
-     Права живут в одном месте: панель редакторов на /admin/ и правила Firestore знают те же четыре слова. */
-  var PERMS = { catalog: "каталог", submissions: "заявки", reports: "жалобы", photos: "фото" };
-  function can(perm) { return state.role === "admin" || (state.perms || []).indexOf(perm) >= 0; }
+     Права живут в одном месте: панель редакторов на /admin/ и правила Firestore знают те же слова.
+     Фото — часть права «Заявки»; старое отдельное право photos читаем как заявки. */
+  var PERMS = { catalog: "каталог", submissions: "заявки", reports: "жалобы", build: "сборка", photos: "фото" };
+  function normPerms(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (p) {
+      if (p === "photos") p = "submissions";
+      if (PERMS[p] && out.indexOf(p) < 0) out.push(p);
+    });
+    return out;
+  }
+  function can(perm) { return state.role === "admin" || normPerms(state.perms).indexOf(perm) >= 0; }
   function isStaff() { return !!state.role; }
   function roleLabel(role) { return role === "admin" ? "Администратор" : role === "editor" ? "Редактор" : ""; }
 
@@ -524,7 +533,7 @@
     state.member = v || null;
     state.role = v ? (v.role || "admin") : null;
     state.admin = state.role === "admin";
-    state.perms = v && Array.isArray(v.perms) ? v.perms : [];
+    state.perms = normPerms(v && v.perms);
   }
   function loadMe(user, fresh) {
     state.user = user; applyMember(null); state.claims = {};
@@ -543,7 +552,7 @@
           if (!d) return null;
           return {
             role: d.role === "editor" ? "editor" : "admin",
-            perms: (Array.isArray(d.perms) ? d.perms : []).filter(function (p) { return PERMS[p]; })
+            perms: normPerms(d.perms)
           };
         });
       }).then(applyMember, function () { applyMember(null); }),
@@ -3521,7 +3530,7 @@
       bar.className = "ed-bar";
       bar.append(
         el("button", { type: "button", class: "btn btn-s", text: "Править номер", onclick: function () { enter(); } }),
-        el("span", { class: "ed-hint", text: "Видите это только вы. Правки уйдут в Google Таблицу, а на сайт — по кнопке «Обновить сайт»." }));
+        el("span", { class: "ed-hint", text: "Видите это только вы. Правки уйдут в Google Таблицу, а на сайт — " + (can("build") ? "по кнопке «Обновить сайт»." : "после сборки, которую запускает администратор.") }));
     }
 
     function loadData() {
@@ -3714,8 +3723,8 @@
         E.orig.about = cur.about;
         E.orig.performers = cur.performers.slice();
         E.orig.choreographers = cur.choreographers.slice();
-        if (E.pubBtn) E.pubBtn.hidden = false;
-        note("Сохранено в очередь. Нажмите «Обновить сайт», чтобы правки появились у всех (1–2 минуты).", "ok");
+        if (E.pubBtn && can("build")) E.pubBtn.hidden = false;
+        note(can("build") ? "Сохранено в очередь. Нажмите «Обновить сайт», чтобы правки появились у всех (1–2 минуты)." : "Сохранено в очередь. Сборку запустит администратор — правки появятся у всех после неё.", "ok");
       }, function (e) {
         btn.disabled = false;
         if (isDenied(e)) note("Нет прав на правку: в базе, скорее всего, ещё не опубликованы обновлённые правила.", "err");
@@ -3724,6 +3733,7 @@
     }
 
     function publish(btn) {
+      if (!can("build")) { note("Запускать сборку может администратор или редактор с правом «Сборка».", "err"); return; }
       if (E.publishing) return;
       E.publishing = true;
       btn.disabled = true;
@@ -4409,12 +4419,17 @@
     /* Автоматически принятая заявка (у сотрудника есть право принимать) должна сразу уехать
        в таблицу. На страницах /add/ и /n/ метаданные сборки ещё не загружены — читаем их перед запуском. */
     function dispatchAfterSubmit() {
-      if (!can("submissions")) return Promise.resolve("none");
+      if (!can("build")) return Promise.resolve("none");
       var ready = (A.meta && A.meta.ghPat) ? Promise.resolve() : loadMeta();
       return ready.then(function () { return dispatchBuild(); }, function () { return "fail:meta"; });
     }
     function finishSubmit(after) {
       if (!can("submissions")) { toast(afterSubmitMsg()); after(); return; }
+      if (!can("build")) {
+        toast("Принято автоматически и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
+        after();
+        return;
+      }
       dispatchAfterSubmit().then(function (res) {
         toast(res === "sent"
           ? "Принято автоматически: сборка запущена, сайт обновится через пару минут."
@@ -5330,11 +5345,12 @@
     /* Редактор читает только разделы, на которые у него есть права: иначе правила базы вернут отказ. */
     function reload() {
       var jobs = [];
-      if (state.admin) jobs.push(loadMeta(), loadEditors(), loadClaims());
+      if (state.admin || can("build")) jobs.push(loadMeta());
+      if (state.admin) jobs.push(loadEditors(), loadClaims());
       if (can("catalog")) jobs.push(loadQueue());
       if (can("submissions")) jobs.push(loadSubs());
       if (can("reports")) jobs.push(loadReports());
-      if (can("photos")) jobs.push(loadAvatarList());
+      if (can("submissions")) jobs.push(loadAvatarList());
       return Promise.all(jobs).then(function () {
         draw();
         /* один раз за вход подтягиваем список людей и номеров из catalog.json */
@@ -5444,17 +5460,18 @@
        загрузка профиля сама превращает приглашение в запись admins со списком прав. */
     var PERM_LIST = [
       { k: "catalog", t: "Каталог", h: "правит номера, концерты и людей; правки уходят в Google Таблицу" },
-      { k: "submissions", t: "Заявки", h: "принимает и отклоняет заявки с сайта" },
+      { k: "submissions", t: "Заявки и фото", h: "принимает и отклоняет заявки с сайта, проверяет фото пользователей" },
       { k: "reports", t: "Жалобы", h: "разбирает жалобы и скрывает комментарии" },
-      { k: "photos", t: "Фото", h: "одобряет и отклоняет фото пользователей" }
+      { k: "build", t: "Сборка", h: "запускает сборку сайта; ключ GitHub задаёт администратор" }
     ];
     function permText(p) {
+      if (p === "photos") return "Заявки и фото";
       for (var i = 0; i < PERM_LIST.length; i++) if (PERM_LIST[i].k === p) return PERM_LIST[i].t;
       return p;
     }
     function permChips(perms, all) {
       var box = el("span", { class: "adm-perms" });
-      var list = all ? PERM_LIST.map(function (p) { return p.k; }) : (perms || []);
+      var list = all ? PERM_LIST.map(function (p) { return p.k; }) : normPerms(perms);
       if (!list.length) box.append(el("span", { class: "c-hint", text: "без прав" }));
       list.forEach(function (p) { box.append(el("span", { class: "adm-chip", text: permText(p) })); });
       return box;
@@ -5539,7 +5556,7 @@
             el("span", { class: "c-hint", text: [ed.email || "", isEd ? "редактор" : "администратор"].filter(Boolean).join(" · ") }),
             permChips(ed.perms, !isEd)));
         if (isEd) {
-          var pick2 = permPicker(ed.perms || []);
+          var pick2 = permPicker(normPerms(ed.perms));
           var saveBtn = el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Сохранить права" });
           saveBtn.addEventListener("click", function () {
             var next = pick2.get();
@@ -5760,12 +5777,12 @@
       if (can("submissions")) cells.push(cell((A.subs || []).filter(function (s) { return s.status === "new"; }).length, "новые заявки", "ждут проверки"));
       if (can("catalog")) cells.push(cell((A.queue || []).filter(function (q) { return q.status === "new"; }).length, "правки в очереди", "уйдут при сборке"));
       if (can("reports")) cells.push(cell((A.reports || []).filter(function (r) { return r.status === "new"; }).length, "жалобы", "на разбор"));
-      if (can("photos")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "в разделе «Фото пользователей»"));
+      if (can("submissions")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "в разделе «Фото пользователей»"));
       if (state.admin) cells.push(cell(claimsCount(), "страницы ждут решения", "заявки и споры"));
       var ov = el("div", { class: "adm-ov" });
       cells.forEach(function (c) { ov.append(c); });
       f.body.append(ov);
-      f.body.append(el("p", { class: "c-hint", text: state.admin ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас»." : "Правки и заявки применяются сборкой сайта; если автосборка не подключена, её запускает администратор." }));
+      f.body.append(el("p", { class: "c-hint", text: state.admin || can("build") ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас» в разделе «Сборка сайта»." : "Правки и заявки применятся при следующей сборке сайта; её запускает администратор." }));
       return f.root;
     }
 
@@ -5931,14 +5948,18 @@
         A.subsBusy = false;
         if (status === "approved") {
           /* Принятая заявка должна сразу уехать в таблицу: без этого она висела в разделе
-             «Заявки с сайта» до ручной сборки. При наличии токена GitHub запускаем её сами. */
-          dispatchBuild().then(function (res) {
-            toast(res === "sent"
-              ? "Заявка принята. Сборка запущена — сайт обновится через пару минут."
-              : "Заявка принята и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
-            reload();
-          });
-          return;
+             «Заявки с сайта» до ручной сборки. Запускаем сборку только с правом «Сборка». */
+          if (can("build")) {
+            dispatchBuild().then(function (res) {
+              toast(res === "sent"
+                ? "Заявка принята. Сборка запущена — сайт обновится через пару минут."
+                : "Заявка принята и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
+              reload();
+            });
+            return;
+          }
+          toast("Заявка принята и ждёт сборки: её запустит администратор или следующая сборка сайта.");
+          return reload();
         }
         toast("Заявка отклонена.");
         return reload();
@@ -6097,7 +6118,7 @@
     }
 
     function renderSync() {
-      var f = foldSection("sync", "Сервис и сборка", { open: false });
+      var f = foldSection("sync", "Сервис", { open: false });
       var syncMsg = el("p", { class: "adm-msg", role: "status", text: A.syncMsg, hidden: !A.syncMsg });
       f.body.append(
         el("h3", { class: "adm-sub-t", text: "Список людей и номеров" }),
@@ -6113,32 +6134,45 @@
         el("div", { class: "adm-row" },
           el("button", { type: "button", class: "btn", text: A.buzzBusy ? "Считаем…" : "Пересчитать обсуждаемое и оценки", disabled: !!A.buzzBusy, onclick: recountCounters })),
         el("p", { class: "adm-msg", role: "status", text: A.buzzMsg, hidden: !A.buzzMsg }));
+      return f.root;
+    }
 
+    /* Сборка — отдельное право: каталог можно править, не публикуя. Ключ GitHub лежит в meta/sync,
+       читают его администратор и редактор с правом «Сборка», но поле ввода показываем только администратору. */
+    function renderBuild() {
+      var f = foldSection("build", "Сборка сайта", { open: false });
       var pat = (A.meta && A.meta.ghPat) || "";
       var msg = el("span", { class: "adm-msg", role: "status" });
-      var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
+      if (A.metaErr) f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать настройки сборки. Проверьте правила базы." }));
+      if (state.admin) {
+        var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
+        f.body.append(
+          el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, нужен токен GitHub (право Actions: write). Он хранится в базе и доступен администраторам и редакторам с правом «Сборка»; на странице поле пустое — сохранённый токен не показывается." }),
+          el("div", { class: "adm-row" }, inp,
+            el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
+              var v = inp.value.trim();
+              fb.f.setDoc(fdoc("meta/sync"), { ghPat: v, ghPatUpdated: fb.f.serverTimestamp(), by: state.user.uid }, { merge: true }).then(function () {
+                if (A.meta) A.meta.ghPat = v;
+                msg.textContent = v ? "Токен сохранён." : "Токен удалён.";
+                toast(v ? "Токен сохранён" : "Токен удалён");
+              }, function (e) { msg.textContent = isDenied(e) ? "Нет прав на это действие." : errText(e); });
+            } })),
+          el("p", { class: "adm-hint-text", text: "Где взять токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → новый токен с доступом к репозиторию catalog и правом Actions: Read and write." }));
+      } else {
+        f.body.append(el("p", { class: "adm-hint-text", text: "Ключ GitHub задаёт администратор. Кнопка запускает сборку с ним; сам ключ здесь не показывается." }));
+      }
       f.body.append(
-        el("h3", { class: "adm-sub-t", text: "Сборка сайта" }),
-        el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, сайту нужен токен GitHub (право Actions: write). Вставьте его один раз — он хранится в базе и виден только администраторам. Без токена кнопка не запускает сборку: принятые правки применятся при следующей сборке — ночью или после обновления сайта." }),
-        el("div", { class: "adm-row" }, inp,
-          el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
-            var v = inp.value.trim();
-            fb.f.setDoc(fdoc("meta/sync"), { ghPat: v, ghPatUpdated: fb.f.serverTimestamp(), by: state.user.uid }, { merge: true }).then(function () {
-              if (A.meta) A.meta.ghPat = v;
-              msg.textContent = v ? "Токен сохранён." : "Токен удалён.";
-              toast(v ? "Токен сохранён" : "Токен удалён");
-            }, function (e) { msg.textContent = isDenied(e) ? "Нет прав на это действие." : errText(e); });
-          } }),
-          el("button", { type: "button", class: "btn btn-ghost", text: "Собрать сайт сейчас", onclick: function () {
+        el("p", { class: "c-hint", text: pat ? "Сборка настроена: запускайте её после правок в каталоге, заявках или таблице." : "Ключ ещё не задан: сборку кнопкой запустить нельзя, но принятые правки применятся при следующей сборке." }),
+        el("div", { class: "adm-row" },
+          el("button", { type: "button", class: "btn", text: "Собрать сайт сейчас", onclick: function () {
             msg.textContent = "Запускаем сборку…";
             dispatchBuild().then(function (res) {
-              msg.textContent = res === "sent" ? "Сборка запущена."
-                : res === "cron" ? "Токен не задан — кнопка не может запустить сборку. Принятые правки применятся при следующей сборке: ночью или после обновления сайта."
-                  : "Не получилось запустить сборку: проверьте токен.";
+              msg.textContent = res === "sent" ? "Сборка запущена — сайт обновится через пару минут."
+                : res === "cron" ? (state.admin ? "Токен не задан — кнопка не может запустить сборку. Принятые правки применятся при следующей сборке: ночью или после обновления сайта." : "Ключ не настроен: попросите администратора добавить токен.")
+                  : "Не получилось запустить сборку: проверьте токен или права.";
             });
           } })),
-        msg,
-        el("p", { class: "adm-hint-text", text: "Где взять токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → новый токен с доступом к репозиторию catalog и правом Actions: Read and write." }));
+        msg);
       return f.root;
     }
 
@@ -6212,8 +6246,9 @@
       var parts = [renderOverview()];
       if (can("submissions")) parts.push(renderSubs());
       if (can("reports")) parts.push(renderReports());
-      if (can("photos")) parts.push(renderAvatars());
+      if (can("submissions")) parts.push(renderAvatars());
       if (can("catalog")) parts.push(renderQueue(), renderHistory());
+      if (can("build")) parts.push(renderBuild());
       if (state.admin) parts.push(renderClaims(), renderEditors(), renderSync());
       box.append.apply(box, parts);
     }

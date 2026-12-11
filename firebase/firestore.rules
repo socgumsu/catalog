@@ -12,8 +12,13 @@ service cloud.firestore {
     function roleOf() { return isStaff() ? get(staffDoc()).data.get('role', 'admin') : ''; }
     function isAdmin() { return isStaff() && roleOf() == 'admin'; }
     function permsOf() { return isStaff() ? get(staffDoc()).data.get('perms', []) : []; }
-    // Права редактора: catalog — правки каталога, submissions — заявки, reports — жалобы, photos — фото.
-    function can(perm) { return isAdmin() || (isStaff() && perm in permsOf()); }
+    // Права редактора: catalog — правки каталога, submissions — заявки и фото,
+    // reports — жалобы, build — сборка сайта. photos — старое отдельное право фото,
+    // читаем его как заявки, чтобы уже выданные доступы не пропали.
+    function can(perm) {
+      return isAdmin() || (isStaff() && (perm in permsOf()
+        || (perm == 'submissions' && 'photos' in permsOf())));
+    }
     function myEmail() { return request.auth.token.get('email', '').lower(); }
     // Почта подтверждена. Без этого нельзя принять приглашение: иначе любой, кто знает
     // приглашённый e-mail, заводит аккаунт с этим адресом и получает права редактора.
@@ -71,7 +76,7 @@ service cloud.firestore {
         && request.resource.data.name is string && request.resource.data.name.size() <= 100
         && request.resource.data.addedAt == request.time
         && request.resource.data.perms is list && request.resource.data.perms.size() <= 8
-        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'build', 'photos'].toSet()).size() == 0
         && exists(invitePath())
         && get(invitePath()).data.status == 'pending'
         // выдать себе можно только то, что выдал администратор в приглашении
@@ -79,7 +84,7 @@ service cloud.firestore {
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['perms', 'role', 'name', 'email'])
         && request.resource.data.perms is list && request.resource.data.perms.size() <= 8
-        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'build', 'photos'].toSet()).size() == 0
         && request.resource.data.get('role', 'admin') in ['admin', 'editor'];
       allow delete: if isAdmin();
     }
@@ -94,7 +99,7 @@ service cloud.firestore {
         && request.resource.data.email == email
         && request.resource.data.role == 'editor'
         && request.resource.data.perms is list && request.resource.data.perms.size() >= 1 && request.resource.data.perms.size() <= 8
-        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'photos'].toSet()).size() == 0
+        && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'build', 'photos'].toSet()).size() == 0
         && request.resource.data.invitedBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.status == 'pending';
@@ -112,7 +117,9 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /meta/{doc} {
-      allow read, write: if isAdmin();
+      // Ключ сборки читают только администратор и редактор с правом build.
+      allow read: if isAdmin() || (doc == 'sync' && can('build'));
+      allow write: if isAdmin();
     }
 
     // Правки каталога со страницы /admin/: очередь для сборки сайта.
@@ -257,7 +264,7 @@ service cloud.firestore {
           && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000
           && request.resource.data.updatedAt == request.time)
         // проверяющий фото ставит странице человека снимок из аккаунта (или убирает его)
-        || (can('photos')
+        || (can('submissions')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar'])
           && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000);
       allow delete: if isAdmin();
@@ -342,8 +349,8 @@ service cloud.firestore {
             || getAfter(monthPath()).data.get('avatars', 0) == prevCount(monthPath(), 'avatars') + 1)
         && (request.resource.data.get('nick', '') == resource.data.get('nick', '')
             || getAfter(monthPath()).data.get('renames', 0) == prevCount(monthPath(), 'renames') + 1)
-      // проверка фото: редактор с правом photos ставит статус, крупный снимок, отметки проверки и счётчик отказов
-      || (can('photos')
+      // проверка фото: редактор с правом заявок ставит статус, крупный снимок, отметки проверки и счётчик отказов
+      || (can('submissions')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar', 'avatarStatus', 'avatarBig', 'approveCheckedAt', 'rejectCheckedAt', 'avatarRejects', 'updatedAt'])
         && request.resource.data.get('avatar', '') is string
         && request.resource.data.get('avatar', '').size() <= 40000

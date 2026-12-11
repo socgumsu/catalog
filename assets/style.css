@@ -983,6 +983,7 @@ textarea.adm-in{min-height:72px;resize:vertical}
 .adm-perm input{width:auto;flex:0 0 auto;margin:3px 0 0;accent-color:var(--ember)}
 .adm-eds{display:grid;gap:2px;margin:10px 0 0}
 .adm-ed{display:grid;grid-template-columns:1fr auto;gap:5px 12px;align-items:start;padding:10px 0;border-top:1px solid var(--line)}
+.adm-eds>.adm-ed:first-child{border-top:0}
 .adm-ed-who{display:flex;flex-wrap:wrap;gap:2px 9px;align-items:baseline;min-width:0}
 .adm-ed-who b{overflow-wrap:anywhere}
 .adm-ed-edit{grid-column:1/-1;width:100%}
