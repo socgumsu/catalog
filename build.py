@@ -1492,7 +1492,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         write(TMP / "list" / "index.html", env.get_template("list.html").render(
             root="../", page_title=f"Плейлист: {cfg['site_title']}", canonical="", og_image="", description="", **ctx_common))
         write(TMP / "admin" / "index.html", env.get_template("admin.html").render(
-            root="../", page_title=f"Правка каталога: {cfg['site_title']}", canonical="", og_image="", description="", **ctx_common))
+            root="../", page_title=f"Кабинет: {cfg['site_title']}", canonical="", og_image="", description="", **ctx_common))
         write(TMP / "add" / "index.html", env.get_template("add.html").render(
             root="../", page_title=f"Добавить в каталог: {cfg['site_title']}", canonical="", og_image="", description="", **ctx_common))
         concert_list = []

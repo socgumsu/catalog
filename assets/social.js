@@ -907,14 +907,14 @@
         umItem(ownPageUrl(), "page", "Моя страница"),
         umItem(ROOT + "settings/", "gear", "Настройки профиля"));
       var admItem = null;
-      if (isStaff()) { admItem = umItem(ROOT + "account/", "admin", state.admin ? "Кабинет администратора" : "Кабинет редактора"); menu.append(admItem); }
+      if (isStaff()) { admItem = umItem(ROOT + "admin/", "admin", "Кабинет"); menu.append(admItem); }
       slot.append(menu);
     }
     if (state.admin) {
       adminPending().then(function (n) {
         if (n > 0 && btn.isConnected) {
           btn.append(el("span", { class: "head-badge", title: "Заявки на подтверждение страниц", text: String(n) }));
-          var it = slot.querySelector(".um-item[href$='account/']");
+          var it = slot.querySelector(".um-item[href$='admin/']");
           if (it) it.append(el("span", { class: "head-badge", text: String(n) }));
         }
       }, function () { });
@@ -3038,304 +3038,19 @@
     });
   }
 
-  /* ------------------------------------------------------------ кабинет */
+  /* ------------------------------------------------------------ кабинет
+     Старый адрес /account/ оставлен ради ссылок. Кабинет теперь один — /admin/:
+     правка каталога, заявки на страницы, фото, жалобы и сборка сайта. */
   function initAccount() {
     var box = document.getElementById("account");
     if (!box) return;
-    var names = {}, catalog = null, pending = [], approved = [], appeals = [], syncMsg = "", buzzMsg = "";
-    var myProfiles = {};   // pid → профиль страницы, которой владеет этот аккаунт
-
-    function loadMine() {
-      myProfiles = {};
-      if (!state.user) return Promise.resolve();
-      return Promise.all(approvedPids().map(function (pid) {
-        return ownProfile(pid).then(function (p) { myProfiles[pid] = p || {}; }, function () { myProfiles[pid] = {}; });
-      }));
+    function go() {
+      if (!state.ready) return;
+      if (!state.user) { location.replace(ROOT + "admin/"); return; }
+      location.replace(isStaff() ? ROOT + "admin/" : ownPageUrl());
     }
-
-    function loadCatalog() {
-      if (catalog) return Promise.resolve(catalog);
-      return fetch(ROOT + "catalog.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
-        catalog = j; (j.people || []).forEach(function (p) { names[p.id] = p.name; }); return j;
-      }, function () { return null; });
-    }
-    function nameOf(pid) { return names[pid] || pid; }
-
-    function loadAdmin() {
-      if (!state.admin) return Promise.resolve();
-      return Promise.all([
-        fb.f.getDocs(fcol("claims")),
-        fb.f.getDocs(fb.f.query(fcol("appeals"), fb.f.where("status", "==", "pending"))).catch(function () { return null; })
-      ]).then(function (r) {
-        pending = []; approved = []; appeals = [];
-        r[0].forEach(function (d) { var x = d.data(); x.id = d.id; (x.status === "pending" ? pending : approved).push(x); });
-        if (r[1]) r[1].forEach(function (d) { var x = d.data(); x.id = d.id; appeals.push(x); });
-      }, function (e) { syncMsg = errText(e); });
-    }
-
-    /* Передать страницу тому, кто подал апелляцию: заявка переписывается на него и сразу подтверждается. */
-    function transferClaim(pid, appeal) {
-      return fb.f.updateDoc(fdoc("claims/" + pid), { uid: appeal.uid, name: appeal.name, status: "approved" })
-        .then(function () { return fb.f.deleteDoc(fdoc("appeals/" + pid)); })
-        .then(function () { cdrop("admin:"); cdrop("pub:claim:" + pid); return reload(); });
-    }
-
-    /* Список людей и номеров из catalog.json переносится в сервис: по нему правила узнают постановщиков. */
-    function sync(force) {
-      return loadCatalog().then(function (cat) {
-        if (!cat || !cat.people) throw new Error("Не удалось прочитать catalog.json.");
-        return fb.f.getDoc(fdoc("meta/sync")).then(function (m) {
-          if (!force && m.exists() && m.data().hash === cat.sync_hash) return "Список уже актуален.";
-          var people = cat.people, nums = cat.numbers;
-          return Promise.all([fb.f.getDocs(fcol("people")), fb.f.getDocs(fcol("numbers"))]).then(function (old) {
-            var ops = [];
-            people.forEach(function (p) { ops.push(["set", "people/" + p.id, { name: p.name, nameKey: norm(p.name), isDirector: !!p.director }]); });
-            nums.forEach(function (n) { ops.push(["set", "numbers/" + n.id, { title: n.title, directors: n.director_ids || [] }]); });
-            var keepP = {}, keepN = {};
-            people.forEach(function (p) { keepP[p.id] = 1; }); nums.forEach(function (n) { keepN[n.id] = 1; });
-            old[0].forEach(function (d) { if (!keepP[d.id]) ops.push(["del", "people/" + d.id]); });
-            old[1].forEach(function (d) { if (!keepN[d.id]) ops.push(["del", "numbers/" + d.id]); });
-            ops.push(["set", "meta/sync", { hash: cat.sync_hash, generated: cat.generated || "", at: fb.f.serverTimestamp() }]);
-            var chunks = [];
-            for (var i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
-            return chunks.reduce(function (p, chunk) {
-              return p.then(function () {
-                var b = fb.f.writeBatch(fb.db);
-                chunk.forEach(function (o) { o[0] === "set" ? b.set(fdoc(o[1]), o[2]) : b.delete(fdoc(o[1])); });
-                return b.commit();
-              });
-            }, Promise.resolve()).then(function () { return "Список обновлён: людей " + people.length + ", номеров " + nums.length + "."; });
-          });
-        });
-      });
-    }
-
-    /* своя фотография: сжимается в браузере и хранится строкой. Одно фото на аккаунт и на все его подтверждённые страницы. */
-    function avatarBox() {
-      var u = state.user, wrap = el("div", { class: "avatar-edit" });
-      var file = el("input", { type: "file", accept: "image/*", "aria-label": "Выбрать фото", hidden: true, onchange: function () {
-        var f = file.files[0]; if (!f) return;
-        file.value = "";
-        avatarLimitLeft().then(function () { return cropDialog(f); }).then(function (blob) {
-          note(wrap, "Загружаем…");
-          return setMyAvatar(blob).then(function () { note(wrap, "Фото отправлено на проверку.", "ok"); return loadMine(); }).then(draw);
-        }).catch(function (e) {
-          if (e && e.cancelled) return;
-          note(wrap, e && e.code ? errText(e) : (e && e.message) || "Не удалось загрузить фото.", "err");
-        });
-      } });
-      var hasPages = approvedPids().length > 0;
-      var on = hasPages ? " и на вашей странице" : "";
-      var st = avatarStatus[u.uid] || "";
-      var shown = avatars[u.uid] || (st === "pending" ? (avatarPending[u.uid] || "") : "");
-      wrap.append(shown
-          ? el("img", { class: "avatar avatar-l" + (st === "pending" ? " avatar-pending" : ""), src: shown, alt: "" })
-          : avatarNode(u.uid, myName(), "l"),
-        el("div", null,
-          el("button", { type: "button", class: "btn btn-s", text: avatars[u.uid] ? "Заменить фото" : st === "pending" ? "Выбрать другое" : "Загрузить фото", onclick: function () { file.click(); } }),
-          (avatars[u.uid] || st === "pending") && el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () { clearMyAvatar().then(loadMine).then(draw, function (e) { note(wrap, errText(e), "err"); }); } }),
-          st === "pending"
-            ? el("p", { class: "c-hint", text: "Фото на проверке: администратор увидит его в кабинете и одобрит или отклонит. Пока оно видно только вам. После одобрения появится рядом с комментариями" + on + "." })
-            : el("p", { class: "c-hint", text: "Фото одно на аккаунт" + (hasPages ? " и на вашу страницу" : "") + ". После одобрения оно появится рядом с комментариями" + on + ". Менять фото можно до " + LIM.avatars + " раз в месяц. Подойдёт любая картинка, она сожмётся и обрежется до квадрата." }),
-          st === "pending" && state.admin ? el("p", { class: "c-hint" }, "Проверить можно в ", el("a", { href: ROOT + "admin/", text: "правке каталога" }), ".") : null,
-          st === "rejected" ? el("p", { class: "c-hint", text: "Фото отклонено модератором — загрузите другое." }) : null),
-        file);
-      return wrap;
-    }
-
-    var accNo = 0;
-    function accBlock(title, opts) {
-      opts = opts || {};
-      var sec = el("section", { class: "acc-block" + (opts.className ? " " + opts.className : ""), id: opts.id || null });
-      sec.append(el("header", { class: "acc-block-h" },
-        el("span", { class: "acc-num", "aria-hidden": "true", text: ("0" + (++accNo)).slice(-2) }),
-        el("h2", { text: title }),
-        opts.count != null ? el("span", { class: "acc-count" + (opts.count ? "" : " is-zero"), text: String(opts.count), title: opts.countTitle || "" }) : null));
-      if (opts.sub) sec.append(el("p", { class: "acc-sub", text: opts.sub }));
-      return sec;
-    }
-    function accEmpty(text, action) { return el("p", { class: "acc-empty" }, text, action ? " " : null, action || null); }
-    function accName(name) { return name || "без имени"; }
-    function accNav() {
-      var nav = el("nav", { class: "acc-nav", "aria-label": "Разделы кабинета" });
-      var add = function (id, label) { nav.append(el("a", { href: "#" + id, text: label })); };
-      add("acc-profile", "Профиль");
-      add("acc-pages", "Мои страницы");
-      if (isStaff()) add("acc-role", "Права");
-      if (state.admin) { add("acc-pending", "Модерация"); add("acc-sync", "Сервис"); }
-      add("acc-account", "Аккаунт");
-      return nav;
-    }
-
-    function draw() {
-      clear(box);
-      accNo = 0;
-      if (!state.ready) { box.append(loadingState("Загружаем кабинет…")); return; }
-      if (!state.user) {
-        box.append(signInPrompt("Войдите, чтобы вести свою страницу"));
-        return;
-      }
-      box.append(accNav());
-
-      var prof = accBlock("Профиль", { id: "acc-profile", sub: myName() + (isStaff() ? ". Вы " + roleLabel(state.role).toLowerCase() + "." : "") });
-      prof.append(avatarBox());
-      var nameIn = el("input", { class: "c-input", type: "text", maxlength: "40", "aria-label": "Имя в комментариях" });
-      nameIn.value = myName();
-      var nameBox = el("details", { class: "edit-box" }, el("summary", { text: "Изменить имя" }),
-        el("label", null, "Имя или ник в комментариях", nameIn),
-        el("p", { class: "c-hint", text: "Имя на вашей странице не меняется. Если оно отличается от ника, в комментариях оно появится в скобках после ника. Менять можно до " + LIM.renames + " раз в месяц." }),
-        el("button", { type: "button", class: "btn btn-s", text: "Сохранить имя", onclick: function () {
-          var nm = nameIn.value.trim().replace(/\s+/g, " ");
-          if (nm.length < 2) { note(nameBox, "Имя слишком короткое.", "err"); return; }
-          var bad = findProfanity(nm);
-          if (bad) { note(nameBox, "Мат не проходит: слово «" + bad + "».", "err"); return; }
-          setMyNick(nm).then(function () { note(nameBox, "Имя сохранено.", "ok"); draw(); }, function (e) { note(nameBox, errText(e), "err"); });
-        } }));
-      prof.append(nameBox);
-      var viaPass = state.user.providerData.some(function (p) { return p.providerId === "password"; });
-      if (viaPass && !state.user.emailVerified) {
-        prof.append(el("div", { class: "acc-verify" },
-          el("p", { class: "c-hint", text: "E-mail " + state.user.email + " пока не подтверждён." }),
-          el("button", { type: "button", class: "linkbtn", text: "Отправить письмо ещё раз", onclick: function (ev) {
-            fb.a.sendEmailVerification(state.user).then(function () { ev.target.textContent = "Письмо отправлено"; }, function (e) { toast(errText(e)); }); } })));
-      }
-      box.append(prof);
-
-      var mineIds = Object.keys(state.claims);
-      var pages = accBlock("Мои страницы", { id: "acc-pages", count: mineIds.length, sub: "Страницы каталога, которые вы ведёте: фото, описание и ссылки." });
-      if (!mineIds.length) pages.append(accEmpty("Пока нет. Откройте свою страницу в каталоге и нажмите «Это моя страница». После подтверждения она станет вашим кабинетом: фото и описание общие, а ссылкой на страницу можно делиться.", el("a", { href: ROOT, text: "Открыть каталог" })));
-      else {
-        var ul = el("div", { class: "my-pages" });
-        mineIds.forEach(function (pid) {
-          var ok = state.claims[pid].status === "approved", pr = myProfiles[pid] || {};
-          var st = avatarStatus[state.user.uid] || "";
-          var shown = avatars[state.user.uid] || (st === "pending" ? (avatarPending[state.user.uid] || "") : "") || pr.avatar || "";
-          var card = el("div", { class: "my-page" },
-            shown ? el("img", { class: "avatar avatar-l", src: shown, alt: "" }) : avatarNode(state.user.uid, nameOf(pid), "l"),
-            el("div", { class: "my-page-body" },
-              el("div", null, el("a", { href: ROOT + "p/" + pid + "/", text: nameOf(pid) }), " ",
-                el("span", { class: "badge" + (ok ? "" : " badge-off"), text: ok ? "подтверждена" : "ждёт подтверждения" })),
-              ok && pr.bio ? el("p", { class: "c-hint my-page-bio", text: pr.bio.length > 160 ? pr.bio.slice(0, 160) + "…" : pr.bio }) : null,
-              ok ? el("div", { class: "c-row" }, shareButton(pid, nameOf(pid)), el("a", { class: "btn btn-s btn-ghost", href: ROOT + "p/" + pid + "/", text: "Открыть страницу" })) : null),
-            ok ? el("details", { class: "edit-box my-page-edit" }, el("summary", { text: "Описание и ссылка" }),
-              profileEditor(pid, pr, "", true, function () { loadMine().then(draw); })) : null);
-          ul.append(card);
-        });
-        pages.append(ul);
-      }
-      box.append(pages);
-
-      if (isStaff()) {
-        var myRights = [];
-        if (can("catalog")) myRights.push("правка каталога");
-        if (can("submissions")) myRights.push("заявки с сайта");
-        if (can("reports")) myRights.push("жалобы на комментарии");
-        if (can("photos")) myRights.push("проверка фото");
-        var role = accBlock(state.admin ? "Права администратора" : "Права редактора", {
-          id: "acc-role", className: "acc-block--role",
-          sub: myRights.length ? "Доступно: " + myRights.join(", ") + "." : "Права пока не выданы. Попросите администратора отметить нужные."
-        });
-        role.append(el("div", { class: "acc-actions" },
-          el("a", { class: "btn btn-s", href: ROOT + "admin/", text: "Панель правки" }),
-          can("catalog") ? el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/", text: "Добавить номер или концерт" }) : null));
-        box.append(role);
-      }
-
-      if (state.admin) {
-        var pb = accBlock("Заявки на подтверждение", { id: "acc-pending", count: pending.length, sub: "Кто просит подтвердить страницу каталога. Проверьте, что это тот человек." });
-        if (!pending.length) pb.append(accEmpty("Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь — с именем аккаунта, чтобы вы могли проверить, что это тот человек."));
-        else {
-          var pl = el("ul", { class: "acc-rows" });
-          pending.forEach(function (c) {
-            pl.append(el("li", { class: "acc-item" },
-              el("div", { class: "acc-item-main" },
-                el("a", { class: "acc-item-t", href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }),
-                el("span", { class: "acc-item-s", text: "аккаунт «" + accName(c.name) + "»" })),
-              el("div", { class: "acc-item-acts" },
-                el("button", { type: "button", class: "btn btn-s", text: "Подтвердить", onclick: function () { approveClaim(c.id, c.uid).then(reload); } }),
-                el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () { fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } }))));
-          });
-          pb.append(pl);
-        }
-        box.append(pb);
-
-        var ab = accBlock("Спорные страницы", { id: "acc-appeals", count: appeals.length, sub: "Человек считает, что страница его, хотя заявка уже подана с другого аккаунта." });
-        if (!appeals.length) ab.append(accEmpty("Спорных страниц нет — все заявки поданы с одного аккаунта. Если появится спор, здесь можно будет передать страницу другому человеку."));
-        else {
-          var al0 = el("ul", { class: "acc-rows" });
-          appeals.forEach(function (a) {
-            var owner = pending.concat(approved).filter(function (c) { return c.id === a.id; })[0];
-            var meta = "апелляция «" + accName(a.name) + "»" + (a.email ? " · " + a.email : "") + (owner ? " · сейчас заявлена «" + accName(owner.name) + "»" : "");
-            al0.append(el("li", { class: "acc-item" },
-              el("div", { class: "acc-item-main" },
-                el("a", { class: "acc-item-t", href: ROOT + "p/" + a.id + "/", text: nameOf(a.id) }),
-                el("span", { class: "acc-item-s", text: meta })),
-              el("div", { class: "acc-item-acts" },
-                el("button", { type: "button", class: "btn btn-s", text: "Передать страницу", onclick: function () {
-                  if (!confirm("Передать «" + nameOf(a.id) + "» аккаунту «" + accName(a.name) + "»? Прежняя заявка будет заменена.")) return;
-                  transferClaim(a.id, a).catch(function (e) { toast(errText(e)); });
-                } }),
-                el("button", { type: "button", class: "linkbtn", text: "Отклонить", onclick: function () {
-                  fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(reload, function (e) { toast(errText(e)); });
-                } }))));
-          });
-          ab.append(al0);
-        }
-        box.append(ab);
-
-        var apb = accBlock("Подтверждённые страницы", { id: "acc-approved", count: approved.length, sub: "Страницы, к которым уже открыт доступ. Здесь можно отозвать доступ." });
-        if (!approved.length) apb.append(accEmpty("Подтверждённых страниц пока нет. Подтвердите заявку — и страница появится здесь, чтобы можно было отозвать доступ.", el("a", { href: "#acc-pending", text: "Перейти к заявкам" })));
-        else {
-          var al = el("ul", { class: "acc-rows" });
-          approved.forEach(function (c) {
-            al.append(el("li", { class: "acc-item" },
-              el("div", { class: "acc-item-main" },
-                el("a", { class: "acc-item-t", href: ROOT + "p/" + c.id + "/", text: nameOf(c.id) }),
-                el("span", { class: "acc-item-s", text: "аккаунт «" + accName(c.name) + "»" })),
-              el("div", { class: "acc-item-acts" },
-                el("button", { type: "button", class: "linkbtn", text: "Отозвать", onclick: function () { if (confirm("Отозвать доступ у «" + accName(c.name) + "»?")) fb.f.deleteDoc(fdoc("claims/" + c.id)).then(reload); } }))));
-          });
-          apb.append(al);
-        }
-        box.append(apb);
-
-        var sb = accBlock("Список людей и номеров", { id: "acc-sync", sub: "Сервис узнаёт постановщиков и замыкающих из таблицы. Нажмите кнопку после правок в таблице и обновления сайта — например, когда добавили нового человека." });
-        sb.append(el("div", { class: "acc-actions" },
-          el("button", { type: "button", class: "btn", text: "Обновить список", onclick: function (ev) {
-            ev.target.disabled = true; syncMsg = "Обновляем…"; draw();
-            sync(true).then(function (m) { syncMsg = m; }, function (e) { syncMsg = errText(e); }).then(draw);
-          } })));
-        sb.append(el("p", { class: "msg", text: syncMsg, hidden: !syncMsg }));
-        box.append(sb);
-
-        var bb = accBlock("Самое обсуждаемое и оценки", { id: "acc-buzz", sub: "Счётчики комментариев и итоги оценок по номерам ведутся сами. Если они разошлись с жизнью — пересчитайте." });
-        bb.append(el("p", { class: "acc-note", text: "Один пересчёт читает все видимые комментарии и все оценки сайта. Это самое дорогое действие для бесплатного лимита Firebase (50 000 чтений в сутки) — не чаще раза в неделю." }));
-        bb.append(el("p", { class: "c-hint", text: recountWhen() }));
-        bb.append(el("div", { class: "acc-actions" },
-          el("button", { type: "button", class: "btn", text: "Пересчитать обсуждаемое и оценки", onclick: function (ev) {
-            if (!confirm("Сервис прочитает все видимые комментарии и все оценки сайта. Чем их больше, тем больше расход бесплатного лимита чтений. " + recountWhen() + " Пересчитать сейчас?")) return;
-            ev.target.disabled = true; buzzMsg = "Считаем…"; draw();
-            recountBuzz().then(function (m) { buzzMsg = m; }, function (e) { buzzMsg = errText(e); }).then(function () { cdrop("hot:"); draw(); });
-          } })));
-        bb.append(el("p", { class: "msg", text: buzzMsg, hidden: !buzzMsg }));
-        box.append(bb);
-      }
-
-      var acc = accBlock("Аккаунт", { id: "acc-account", sub: "Вы вошли как " + (state.user.email || myName()) + ". Здесь можно выйти из аккаунта на этом устройстве." });
-      acc.append(el("div", { class: "acc-actions" },
-        el("button", { type: "button", class: "btn btn-s btn-out", text: "Выйти из аккаунта", onclick: signOut })));
-      box.append(acc);
-    }
-    function reload() { loadMe(state.user, true).then(loadAdmin).then(loadMine).then(draw); }
-    views.push(function () {
-      if (state.ready && state.user && !isStaff()) { location.replace(ownPageUrl()); return; }   // у обычных пользователей кабинет заменила собственная страница
-      draw();
-      loadMine().then(draw);
-      loadCatalog().then(function () {
-        if (!state.admin) return draw();
-        return sync(false).then(function (m) { syncMsg = /обновлён/.test(m) ? m : ""; }, function (e) { syncMsg = errText(e); }).then(loadAdmin).then(draw);
-      });
-    });
+    views.push(go);
+    go();
   }
 
 
@@ -3568,12 +3283,19 @@
     function bioCard() {
       var ids = approvedPids();
       if (!ids.length) return null;
-      var c = card("О себе", "Текст на вашей странице в каталоге.");
+      var c = card("Страница в каталоге", "Описание и ссылка на вашей странице. Их видно всем, кто открыл страницу.");
       var ta = el("textarea", { class: "c-input", rows: "5", maxlength: "2000", "aria-label": "О себе", placeholder: "Коротко о себе" });
       ta.value = (prof && prof.bio) || "";
-      c.append(ta, el("div", { class: "c-row" }, el("button", { type: "button", class: "btn", text: "Сохранить", onclick: function () {
-        writeProfile(ids[0], { bio: ta.value.trim() }).then(function () { return loadProf(); }).then(function () { note(c, "Сохранено.", "ok"); }, function (e) { note(c, errText(e), "err"); });
-      } })));
+      var link = el("input", { class: "c-input", type: "url", maxlength: "300", "aria-label": "Ссылка на странице", placeholder: "https://vk.com/…" });
+      link.value = (prof && prof.link) || "";
+      c.append(
+        el("label", { class: "soc-field" }, el("span", { class: "soc-field-name", text: "О себе" }), ta),
+        el("label", { class: "soc-field" }, el("span", { class: "soc-field-name", text: "Ссылка" }), link),
+        el("div", { class: "c-row" }, el("button", { type: "button", class: "btn", text: "Сохранить", onclick: function () {
+          var l = link.value.trim();
+          if (l && !/^https?:\/\//i.test(l)) { note(c, "Ссылка должна начинаться с https://", "err"); return; }
+          writeProfile(ids[0], { bio: ta.value.trim(), link: l }).then(function () { return loadProf(); }).then(function () { note(c, "Сохранено.", "ok"); }, function (e) { note(c, errText(e), "err"); });
+        } })));
       return c;
     }
     function footer() {
@@ -3584,7 +3306,7 @@
           el("button", { type: "button", class: "linkbtn", text: "Отправить письмо ещё раз", onclick: function (ev) {
             fb.a.sendEmailVerification(u).then(function () { ev.target.textContent = "Письмо отправлено"; }, function (e) { toast(errText(e)); }); } }));
       }
-      if (isStaff()) out.append(el("a", { class: "btn btn-ghost", href: ROOT + "account/", text: state.admin ? "Кабинет администратора" : "Кабинет редактора" }));
+      if (isStaff()) out.append(el("a", { class: "btn btn-ghost", href: ROOT + "admin/", text: "Кабинет" }));
       out.append(el("button", { type: "button", class: "btn btn-out", text: "Выйти из профиля", onclick: function () { signOut().then(function () { location.href = ROOT || "./"; }); } }));
       return out;
     }
@@ -4823,12 +4545,15 @@
     var A = { tab: "numbers", q: "", qBy: {}, open: {}, listHost: null, data: null, dataErr: false, cur: null, busy: false,
               meta: null, metaErr: false, queue: [], queueErr: false,
               subs: [], subsErr: false, subsBusy: false, reports: [], reportsErr: false, userPhotos: [], photosErr: false,
-              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false, booted: "" };
+              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false, booted: "",
+              claimsPending: [], claimsApproved: [], claimsAppeals: [], claimsErr: false, claimsBusy: false,
+              catalog: null, syncMsg: "", syncBusy: false, buzzMsg: "", buzzBusy: false, synced: false };
 
     /* свернуть/развернуть секцию админки, сохраняя состояние между перерисовками */
     function foldSection(id, title, opts) {
       opts = opts || {};
       var det = el("details", { class: "adm-card adm-fold" });
+      det.id = opts.id || ("adm-" + id);
       det.open = A.open[id] !== undefined ? A.open[id] : !!opts.open;
       det.addEventListener("toggle", function () { A.open[id] = det.open; });
       var sum = el("summary", { class: "adm-sum" }, el("span", { class: "adm-sum-t", text: title }));
@@ -5005,15 +4730,43 @@
       });
       return f.root;
     }
+    /* Заявки на страницы, апелляции и подтверждённые страницы: только для администратора. */
+    function loadClaims() {
+      A.claimsErr = false;
+      return Promise.all([
+        fb.f.getDocs(fcol("claims")),
+        fb.f.getDocs(fb.f.query(fcol("appeals"), fb.f.where("status", "==", "pending"))).catch(function () { return null; })
+      ]).then(function (r) {
+        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = [];
+        r[0].forEach(function (d) {
+          var x = d.data(); x.id = d.id;
+          (x.status === "pending" ? A.claimsPending : A.claimsApproved).push(x);
+        });
+        if (r[1]) r[1].forEach(function (d) { var x = d.data(); x.id = d.id; A.claimsAppeals.push(x); });
+        function byName(a, b) { return claimName(a.id).localeCompare(claimName(b.id), "ru"); }
+        A.claimsPending.sort(byName); A.claimsApproved.sort(byName); A.claimsAppeals.sort(byName);
+      }, function (e) { A.claimsErr = true; console.error(e); });
+    }
+    function claimName(pid) {
+      var arr = (A.data && A.data.people) || [];
+      for (var i = 0; i < arr.length; i++) if (arr[i].id === pid) return arr[i].name || pid;
+      return pid;
+    }
+    function claimFresh() { cdrop("admin:"); return reload(); }
+
     /* Редактор читает только разделы, на которые у него есть права: иначе правила базы вернут отказ. */
     function reload() {
       var jobs = [];
-      if (state.admin) jobs.push(loadMeta(), loadEditors());
+      if (state.admin) jobs.push(loadMeta(), loadEditors(), loadClaims());
       if (can("catalog")) jobs.push(loadQueue());
       if (can("submissions")) jobs.push(loadSubs());
       if (can("reports")) jobs.push(loadReports());
       if (can("photos")) jobs.push(loadAvatarList());
-      return Promise.all(jobs).then(draw);
+      return Promise.all(jobs).then(function () {
+        draw();
+        /* один раз за вход подтягиваем список людей и номеров из catalog.json */
+        if (state.admin && !A.synced) { A.synced = true; syncList(false, true); }
+      });
     }
 
     /* Фото пользователей: новые фото приходят со статусом pending и ждут проверки.
@@ -5398,7 +5151,7 @@
           var hint = A.tab === "concerts"
             ? { icon: "▤", title: "Концертов пока нет", text: "Концерт появляется после заявки или правки в таблице. Начните с концерта — потом добавите его номера.", href: "add/#concert", action: "Добавить концерт" }
             : A.tab === "people"
-            ? { icon: "☺", title: "Людей пока нет", text: "Люди появляются из номеров: постановщики, участники и замыкающие. Если в таблице они уже есть — обновите список в кабинете.", href: "account/", action: "Открыть кабинет" }
+            ? { icon: "☺", title: "Людей пока нет", text: "Люди появляются из номеров: постановщики, участники и замыкающие. Если в таблице они уже есть — обновите список в разделе «Сервис и сборка».", href: "admin/#adm-sync", action: "Открыть сервис" }
             : { icon: "♪", title: "Номеров пока нет", text: "Номер можно добавить заявкой: название, направление и участники. После проверки он появится в каталоге.", href: "add/#number", action: "Добавить номер" };
           wrap.append(emptyState(hint.title, hint.text, el("a", { class: "btn btn-s", href: ROOT + hint.href, text: hint.action }), hint.icon));
         }
@@ -5435,6 +5188,7 @@
       if (can("catalog")) cells.push(cell((A.queue || []).filter(function (q) { return q.status === "new"; }).length, "правки в очереди", "уйдут при сборке"));
       if (can("reports")) cells.push(cell((A.reports || []).filter(function (r) { return r.status === "new"; }).length, "жалобы", "на разбор"));
       if (can("photos")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "в разделе «Фото пользователей»"));
+      if (state.admin) cells.push(cell(claimsCount(), "страницы ждут решения", "заявки и споры"));
       var ov = el("div", { class: "adm-ov" });
       cells.forEach(function (c) { ov.append(c); });
       f.body.append(ov);
@@ -5604,12 +5358,177 @@
       });
     }
 
+    /* Заявки на страницы: подтверждение, отзыв доступа и споры. Данные приходят из loadClaims. */
+    function claimsCount() { return A.claimsPending.length + A.claimsAppeals.length; }
+    function claimsWho(name) { return name || "без имени"; }
+    function claimsActionBtn(text, cls, fn) {
+      var b = el("button", { type: "button", class: cls, text: text });
+      b.addEventListener("click", function () {
+        if (A.claimsBusy) return;
+        A.claimsBusy = true; b.disabled = true;
+        Promise.resolve().then(fn).catch(function (e) {
+          toast(isDenied(e) ? "Нет прав на это действие. Проверьте правила базы." : errText(e));
+        }).then(function () { A.claimsBusy = false; if (b.isConnected) b.disabled = false; });
+      });
+      return b;
+    }
+    function claimsRow(pid, sub, acts) {
+      var box = el("div", { class: "acc-item-acts" });
+      (acts || []).forEach(function (b) { if (b) box.append(b); });
+      return el("li", { class: "acc-item" },
+        el("div", { class: "acc-item-main" },
+          el("a", { class: "acc-item-t", href: ROOT + "p/" + pid + "/", text: claimName(pid) }),
+          el("span", { class: "acc-item-s", text: sub })),
+        box);
+    }
+    function claimsHead(f, title, list) {
+      f.body.append(el("h3", { class: "adm-sub-t", text: title + (list.length ? " · " + list.length : "") }));
+    }
+    function renderClaims() {
+      var f = foldSection("claims", "Страницы и заявки", { open: claimsCount() > 0, count: claimsCount() });
+      f.body.append(el("p", { class: "adm-hint-text", text: "Заявка появляется, когда человек нажимает «Это моя страница». Проверьте, что аккаунт действительно его: откройте страницу и сравните имя. Здесь же отзывается доступ и решаются споры." }));
+      if (A.claimsErr) {
+        f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать заявки. Проверьте права администратора и правила базы." }));
+        return f.root;
+      }
+
+      claimsHead(f, "Ждут подтверждения", A.claimsPending);
+      if (!A.claimsPending.length) f.body.append(el("p", { class: "c-hint", text: "Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь." }));
+      else {
+        var pl = el("ul", { class: "acc-rows" });
+        A.claimsPending.forEach(function (c) {
+          pl.append(claimsRow(c.id, "аккаунт «" + claimsWho(c.name) + "»", [
+            claimsActionBtn("Подтвердить", "btn btn-s", function () {
+              if (!confirm("Подтвердить страницу «" + claimName(c.id) + "» для аккаунта «" + claimsWho(c.name) + "»?")) return;
+              return approveClaim(c.id, c.uid).then(claimFresh);
+            }),
+            claimsActionBtn("Отклонить", "linkbtn", function () {
+              if (!confirm("Отклонить заявку на страницу «" + claimName(c.id) + "»?")) return;
+              return fb.f.deleteDoc(fdoc("claims/" + c.id)).then(claimFresh);
+            })
+          ]));
+        });
+        f.body.append(pl);
+      }
+
+      claimsHead(f, "Спорные страницы", A.claimsAppeals);
+      if (!A.claimsAppeals.length) f.body.append(el("p", { class: "c-hint", text: "Спорных страниц нет — все заявки поданы с одного аккаунта." }));
+      else {
+        var al = el("ul", { class: "acc-rows" });
+        A.claimsAppeals.forEach(function (a) {
+          var owner = A.claimsPending.concat(A.claimsApproved).filter(function (c) { return c.id === a.id; })[0];
+          var meta = "апелляция «" + claimsWho(a.name) + "»" + (a.email ? " · " + a.email : "") + (owner ? " · сейчас заявлена «" + claimsWho(owner.name) + "»" : "");
+          al.append(claimsRow(a.id, meta, [
+            claimsActionBtn("Передать страницу", "btn btn-s", function () {
+              if (!confirm("Передать «" + claimName(a.id) + "» аккаунту «" + claimsWho(a.name) + "»? Прежняя заявка будет заменена.")) return;
+              return fb.f.updateDoc(fdoc("claims/" + a.id), { uid: a.uid, name: a.name, status: "approved" })
+                .then(function () { return fb.f.deleteDoc(fdoc("appeals/" + a.id)); })
+                .then(function () { cdrop("admin:"); cdrop("pub:claim:" + a.id); return reload(); });
+            }),
+            claimsActionBtn("Отклонить", "linkbtn", function () {
+              if (!confirm("Отклонить апелляцию на страницу «" + claimName(a.id) + "»?")) return;
+              return fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(claimFresh);
+            })
+          ]));
+        });
+        f.body.append(al);
+      }
+
+      claimsHead(f, "Подтверждённые страницы", A.claimsApproved);
+      if (!A.claimsApproved.length) f.body.append(el("p", { class: "c-hint", text: "Подтверждённых страниц пока нет. Подтвердите заявку — и страница появится здесь, чтобы можно было отозвать доступ." }));
+      else {
+        var apl = el("ul", { class: "acc-rows" });
+        A.claimsApproved.forEach(function (c) {
+          apl.append(claimsRow(c.id, "аккаунт «" + claimsWho(c.name) + "»", [
+            claimsActionBtn("Отозвать доступ", "linkbtn", function () {
+              if (!confirm("Отозвать доступ у «" + claimsWho(c.name) + "» к странице «" + claimName(c.id) + "»?")) return;
+              return fb.f.deleteDoc(fdoc("claims/" + c.id)).then(claimFresh);
+            })
+          ]));
+        });
+        f.body.append(apl);
+      }
+      return f.root;
+    }
+
+    /* Список людей и номеров из catalog.json: по нему правила узнают постановщиков. */
+    function loadCatalog(fresh) {
+      if (A.catalog && !fresh) return Promise.resolve(A.catalog);
+      return fetch(ROOT + "catalog.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) { A.catalog = j; return j; });
+    }
+    function syncList(force, quiet) {
+      if (A.syncBusy) return Promise.resolve();
+      A.syncBusy = true;
+      if (!quiet) { A.syncMsg = "Обновляем…"; draw(); }
+      return loadCatalog(force).then(function (cat) {
+        if (!cat || !cat.people) throw new Error("Не удалось прочитать catalog.json.");
+        return fb.f.getDoc(fdoc("meta/sync")).then(function (m) {
+          if (!force && m.exists() && m.data().hash === cat.sync_hash) return "Список уже актуален.";
+          var people = cat.people || [], nums = cat.numbers || [];
+          return Promise.all([fb.f.getDocs(fcol("people")), fb.f.getDocs(fcol("numbers"))]).then(function (old) {
+            var ops = [];
+            people.forEach(function (p) { ops.push(["set", "people/" + p.id, { name: p.name, nameKey: norm(p.name), isDirector: !!p.director }]); });
+            nums.forEach(function (n) { ops.push(["set", "numbers/" + n.id, { title: n.title, directors: n.director_ids || [] }]); });
+            var keepP = {}, keepN = {};
+            people.forEach(function (p) { keepP[p.id] = 1; }); nums.forEach(function (n) { keepN[n.id] = 1; });
+            old[0].forEach(function (d) { if (!keepP[d.id]) ops.push(["del", "people/" + d.id]); });
+            old[1].forEach(function (d) { if (!keepN[d.id]) ops.push(["del", "numbers/" + d.id]); });
+            ops.push(["set", "meta/sync", { hash: cat.sync_hash, generated: cat.generated || "", at: fb.f.serverTimestamp() }]);
+            var chunks = [];
+            for (var i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
+            return chunks.reduce(function (p, chunk) {
+              return p.then(function () {
+                var b = fb.f.writeBatch(fb.db);
+                chunk.forEach(function (o) {
+                  if (o[0] === "set") b.set(fdoc(o[1]), o[2], o[1] === "meta/sync" ? { merge: true } : undefined);
+                  else b.delete(fdoc(o[1]));
+                });
+                return b.commit();
+              });
+            }, Promise.resolve()).then(function () { return "Список обновлён: людей " + people.length + ", номеров " + nums.length + "."; });
+          });
+        });
+      }).then(function (msg) {
+        if (!quiet || /обновлён/.test(msg)) A.syncMsg = msg;
+      }, function (e) {
+        if (!quiet) A.syncMsg = isDenied(e) ? "Нет прав на это действие. Проверьте правила базы." : errText(e);
+      }).then(function () {
+        A.syncBusy = false;
+        if (!quiet || A.syncMsg) draw();
+      });
+    }
+    function recountCounters() {
+      if (A.buzzBusy) return;
+      if (!confirm("Сервис прочитает все видимые комментарии и все оценки сайта. Чем их больше, тем больше расход бесплатного лимита чтений. " + recountWhen() + " Пересчитать сейчас?")) return;
+      A.buzzBusy = true; A.buzzMsg = "Считаем…"; draw();
+      recountBuzz().then(function (m) { A.buzzMsg = m; }, function (e) {
+        A.buzzMsg = isDenied(e) ? "Нет прав на это действие." : errText(e);
+      }).then(function () { cdrop("hot:"); A.buzzBusy = false; draw(); });
+    }
+
     function renderSync() {
-      var f = foldSection("sync", "Сборка сайта", { open: false });
+      var f = foldSection("sync", "Сервис и сборка", { open: false });
+      var syncMsg = el("p", { class: "adm-msg", role: "status", text: A.syncMsg, hidden: !A.syncMsg });
+      f.body.append(
+        el("h3", { class: "adm-sub-t", text: "Список людей и номеров" }),
+        el("p", { class: "adm-hint-text", text: "Сервис узнаёт постановщиков и замыкающих из таблицы. Нажмите кнопку после правок в таблице и обновления сайта — например, когда добавили нового человека." }),
+        el("div", { class: "adm-row" },
+          el("button", { type: "button", class: "btn", text: A.syncBusy ? "Обновляем…" : "Обновить список", disabled: !!A.syncBusy, onclick: function () { syncList(true, false); } })),
+        syncMsg);
+
+      f.body.append(
+        el("h3", { class: "adm-sub-t", text: "Счётчики комментариев и оценок" }),
+        el("p", { class: "adm-hint-text", text: "Один пересчёт читает все видимые комментарии и все оценки сайта. Это самое дорогое действие для бесплатного лимита Firebase (50 000 чтений в сутки) — не чаще раза в неделю." }),
+        el("p", { class: "c-hint", text: recountWhen() }),
+        el("div", { class: "adm-row" },
+          el("button", { type: "button", class: "btn", text: A.buzzBusy ? "Считаем…" : "Пересчитать обсуждаемое и оценки", disabled: !!A.buzzBusy, onclick: recountCounters })),
+        el("p", { class: "adm-msg", role: "status", text: A.buzzMsg, hidden: !A.buzzMsg }));
+
       var pat = (A.meta && A.meta.ghPat) || "";
       var msg = el("span", { class: "adm-msg", role: "status" });
       var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
       f.body.append(
+        el("h3", { class: "adm-sub-t", text: "Сборка сайта" }),
         el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, сайту нужен токен GitHub (право Actions: write). Вставьте его один раз — он хранится в базе и виден только администраторам. Без токена правки тоже применяются, но сборка ждёт ближайшего запуска по расписанию (до 10 минут)." }),
         el("div", { class: "adm-row" }, inp,
           el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
@@ -5636,15 +5555,17 @@
     function draw() {
       clear(box);
       /* вход пришёл после запуска страницы: разделы админки ещё не читались */
-      if (!state.user) A.booted = "";
+      if (!state.user) { A.booted = ""; A.synced = false; }
       else if (state.ready && isStaff() && A.booted !== state.user.uid) {
         A.booted = state.user.uid;
+        A.synced = false;
+        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = [];
         reload();
       }
       if (window.SGSlow && window.SGSlow.done && state.ready) window.SGSlow.done();
       if (!state.ready) { box.append(loadingState("Проверяем вход…")); return; }
       if (!state.user) {
-        box.append(signInPrompt("Войдите, чтобы править каталог", "Правка каталога доступна администраторам сайта. Войти можно через Google или по e-mail."));
+        box.append(signInPrompt("Войдите в кабинет", "Кабинет доступен администраторам и редакторам сайта. Войти можно через Google или по e-mail."));
         return;
       }
       if (!isStaff()) {
@@ -5657,7 +5578,7 @@
         }
         box.append(emptyState("Кабинет только для администраторов и редакторов",
           "Ваш аккаунт не отмечен как администратор или редактор. Если вам выдавали права — войдите той почтой, на которую пришло приглашение, или напишите тому, кто ведёт каталог.",
-          el("a", { class: "btn btn-s", href: ROOT + "account/", text: "В кабинет" })));
+          el("a", { class: "btn btn-s", href: ROOT + "settings/", text: "Настройки профиля" })));
         return;
       }
       if (can("catalog")) {
@@ -5703,7 +5624,7 @@
       if (can("reports")) parts.push(renderReports());
       if (can("photos")) parts.push(renderAvatars());
       if (can("catalog")) parts.push(renderQueue(), renderHistory());
-      if (state.admin) parts.push(renderEditors(), renderSync());
+      if (state.admin) parts.push(renderClaims(), renderEditors(), renderSync());
       box.append.apply(box, parts);
     }
 

@@ -919,6 +919,11 @@ h1,h2{text-wrap:balance}
 .admin-head{max-width:760px;margin:0 0 clamp(14px,2vw,22px)}
 .admin-head h1{font-size:clamp(20px,4.2vw,40px);line-height:1.15}
 .admin-lead{color:var(--ash);margin:10px 0 0;max-width:62ch}
+.admin-profile{margin:14px 0 0}
+.adm-fold-body .acc-rows{margin:0 0 14px}
+.adm-fold-body .acc-rows:last-child{margin-bottom:0}
+.adm-fold-body>.adm-sub-t{margin:18px 0 8px}
+.adm-fold-body>.adm-sub-t:first-child{margin-top:0}
 .admin-body{display:grid;gap:12px;max-width:980px}
 .adm-tools{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between}
 .adm-tabs{display:flex;gap:6px;flex-wrap:wrap}

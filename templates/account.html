@@ -4,7 +4,9 @@
 {% block main %}
 <section class="account">
   <p class="back"><a href="{{ root or './' }}">Номера</a></p>
-  <h1>Кабинет</h1>
-  <div id="account" class="account-body"><div class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><span>Загружаем кабинет…</span></div></div>
+  <h1>Кабинет переехал</h1>
+  <div id="account" class="account-body">
+    <p class="c-hint">Теперь кабинет один: правка каталога, заявки на страницы, фото, жалобы и сборка сайта — на странице <a href="{{ root }}admin/">«Кабинет»</a>. Если вы обычный пользователь, откроется ваша страница.</p>
+  </div>
 </section>
 {% endblock %}
