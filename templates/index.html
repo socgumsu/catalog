@@ -3,7 +3,19 @@
 {% block body_class %}page-index{% endblock %}
 {% block main %}
 <section class="hero3">
-  {% if hero_cover %}<img class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">{% endif %}
+  {% if hero_cover %}<img class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">
+<script>
+(function () {
+  try {
+    var h = JSON.parse(localStorage.getItem("sg:hero") || "null");
+    if (!h || !h.id) return;
+    var img = document.getElementById("hero-bg");
+    if (!img) return;
+    img.src = "{{ root }}" + "img/" + h.id + "/cover.webp";
+    img.setAttribute("data-hero", h.id);
+  } catch (e) { }
+})();
+</script>{% endif %}
   <div class="hero3-shade" aria-hidden="true"></div>
   <div class="hero3-in">
     <h1 class="site-title">{{ site_title }}</h1>

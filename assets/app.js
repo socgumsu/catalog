@@ -69,21 +69,29 @@
   var ids;
   try { ids = JSON.parse(data.textContent || "[]"); } catch (e) { return; }
   if (!ids || !ids.length) return;
-  var KEY = "sg:hero", TTL = 10 * 60 * 1000, root = document.documentElement.dataset.root || "";
-  var now = Date.now(), cur = null, pick = null;
+  var KEY = "sg:hero", root = document.documentElement.dataset.root || "";
+  var cur = null, pick = null;
   try { cur = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { cur = null; }
-  if (cur && cur.id && ids.indexOf(cur.id) !== -1 && now - (cur.t || 0) < TTL) pick = cur.id;
+  /* Кадр выбирается один раз и остаётся: повторно анимацию не проигрываем. */
+  if (cur && cur.id && ids.indexOf(cur.id) !== -1) pick = cur.id;
+  var stored = !!pick;
   if (!pick) {
     var pool = ids.filter(function (x) { return x !== img.getAttribute("data-hero"); });
     if (!pool.length) pool = ids;
     pick = pool[Math.floor(Math.random() * pool.length)];
-    try { localStorage.setItem(KEY, JSON.stringify({ id: pick, t: now })); } catch (e) { }
+    try { localStorage.setItem(KEY, JSON.stringify({ id: pick })); } catch (e) { }
   }
-  if (pick && pick !== img.getAttribute("data-hero")) {
-    var pre = new Image();
-    pre.onload = function () { fadeHero(img, root + "img/" + pick + "/cover.webp", pick); };
-    pre.src = root + "img/" + pick + "/cover.webp";
+  if (!pick || pick === img.getAttribute("data-hero")) return;
+  var src = root + "img/" + pick + "/cover.webp";
+  if (stored) {
+    /* Уже выбранный раньше кадр показываем сразу — без повторной анимации. */
+    img.src = src;
+    img.setAttribute("data-hero", pick);
+    return;
   }
+  var pre = new Image();
+  pre.onload = function () { fadeHero(img, src, pick); };
+  pre.src = src;
 }
 
 function initCatalog() {
