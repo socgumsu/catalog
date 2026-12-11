@@ -5029,11 +5029,20 @@
       }, function (e) { A.photosErr = true; console.error(e); });
     }
     function setProfilesAvatar(uid, val) {
-      return fb.f.getDocs(fb.f.query(fcol("profiles"), fb.f.where("uid", "==", uid))).then(function (sn) {
-        if (sn.empty) return;
-        var b = fb.f.writeBatch(fb.db);
-        sn.forEach(function (d) { b.set(fdoc("profiles/" + d.id), { avatar: val }, { merge: true }); });
-        return b.commit();
+      /* uid в профиле не хранится: страницу владельца находим по подтверждённой заявке profiles/{pid} */
+      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid))).then(function (sn) {
+        var pids = [];
+        sn.forEach(function (d) { if ((d.data().status || "") === "approved") pids.push(d.id); });
+        if (!pids.length) return;
+        return Promise.all(pids.map(function (pid) {
+          return fb.f.getDoc(fdoc("profiles/" + pid)).then(function (d) { return d.exists() ? pid : ""; });
+        })).then(function (list) {
+          var exist = list.filter(Boolean);
+          if (!exist.length) return;
+          var b = fb.f.writeBatch(fb.db);
+          exist.forEach(function (pid) { b.set(fdoc("profiles/" + pid), { avatar: val }, { merge: true }); });
+          return b.commit();
+        });
       }, function () { });
     }
     function approveUserAvatar(u) {
