@@ -2623,14 +2623,22 @@
     if (!host) return;
     var nid = host.dataset.number, open = false, lists = null, busy = false;
     function setOpen(v) { open = v; draw(); }
-    function onDocClick(e) { if (open && !host.contains(e.target)) setOpen(false); }
+    /* Клик, которым попап только что открыли, не должен сразу его закрыть:
+       кнопка пересоздаётся в draw(), и к моменту всплытия до document её уже нет в host. */
+    function onDocClick(e) {
+      if (!open) return;
+      if (e.target && document.documentElement.contains(e.target) && host.contains(e.target)) return;
+      if (e.target && !document.documentElement.contains(e.target)) return;
+      setOpen(false);
+    }
     function onKey(e) { if (open && e.key === "Escape") { e.stopPropagation(); setOpen(false); } }
     function draw() {
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
       clear(host);
-      var btn = el("button", { type: "button", class: "add-btn add-btn-s", "aria-expanded": open ? "true" : "false", "aria-haspopup": "dialog", "aria-controls": "pl-pop", text: "В плейлист", onclick: function () {
+      var btn = el("button", { type: "button", class: "add-btn add-btn-s", "aria-expanded": open ? "true" : "false", "aria-haspopup": "dialog", "aria-controls": "pl-pop", text: "В плейлист", onclick: function (e) {
         if (!state.user) { toast("Войдите, чтобы собирать плейлисты."); return; }
+        e.stopPropagation();
         open = !open;
         if (open && !lists) { loadUserPlaylists(state.user.uid, true).then(function (l) { lists = l; draw(); }, function (e) { open = false; toast(errText(e)); draw(); }); }
         draw();
