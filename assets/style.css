@@ -1255,18 +1255,53 @@ body.lb-on{overflow:hidden}
 .adm-ava-nm{font-weight:600;min-width:0}
 .adm-ava .btn{margin-left:auto}
 
-/* страница «Как это работает» (/faq/) */
+/* страница «Как это работает» (/faq/): аккордеон на details */
 .page-faq .faq{max-width:880px}
-.faq-lead{color:var(--ash);font-size:var(--fs-17);line-height:1.6;max-width:72ch;margin:12px 0 26px}
-.faq-block{border-top:1px solid var(--line);padding:20px 0 0;margin:24px 0 0}
-.faq-h2{font-family:var(--font-display);font-weight:700;font-size:var(--fs-20);letter-spacing:.01em;margin:0 0 12px}
+.faq-lead{color:var(--ash);font-size:var(--fs-17);line-height:1.6;max-width:72ch;margin:12px 0 10px}
+.faq-hint{color:var(--ash);font-size:var(--fs-15);line-height:1.55;max-width:72ch;margin:0 0 20px}
+.faq-acc{border-bottom:1px solid var(--line)}
+.faq-block{border-top:1px solid var(--line);margin:0}
+.faq-sum{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px 0;cursor:pointer;list-style:none}
+.faq-sum::-webkit-details-marker{display:none}
+.faq-sum:focus-visible{outline:2px solid var(--ember);outline-offset:2px;border-radius:var(--r)}
+.faq-h2{font-family:var(--font-display);font-weight:700;font-size:var(--fs-20);letter-spacing:.01em;line-height:1.35;margin:0;color:var(--ink);transition:color .15s}
+.faq-sum:hover .faq-h2,.faq-sum:focus-visible .faq-h2{color:var(--ember-hi)}
+.faq-mark{position:relative;flex:0 0 auto;width:28px;height:28px;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--ember-hi);transition:border-color .15s,background-color .15s,color .15s}
+.faq-mark::before,.faq-mark::after{content:"";position:absolute;left:50%;top:50%;width:12px;height:2px;border-radius:2px;background:currentColor;transform:translate(-50%,-50%)}
+.faq-mark::after{transform:translate(-50%,-50%) rotate(90deg)}
+.faq-block[open]>.faq-sum .faq-mark,.faq-sub[open]>.faq-sum-q .faq-mark{background:var(--ember);border-color:var(--ember);color:var(--night)}
+.faq-block[open]>.faq-sum .faq-mark::after,.faq-sub[open]>.faq-sum-q .faq-mark::after{transform:translate(-50%,-50%) rotate(0deg)}
+.faq-sum:hover .faq-mark,.faq-sum:focus-visible .faq-mark{border-color:var(--ember);background:var(--ember);color:var(--night)}
+.faq-mark-sm{width:22px;height:22px}
+.faq-mark-sm::before,.faq-mark-sm::after{width:10px}
+.faq-body{padding:0 0 18px;animation:faqIn .18s ease}
+.faq-body>:last-child{margin-bottom:0}
 .faq-list{padding-left:22px;display:grid;gap:8px;line-height:1.55;margin:0}
 .faq-block p{margin:0 0 10px;line-height:1.6;max-width:72ch}
-.faq-q{font-weight:600;margin:16px 0 2px;color:var(--ink)}
-.faq-a{margin:0 0 6px;color:var(--ash)}
+.faq-sub{border-top:1px solid var(--line)}
+.faq-sub:first-child{border-top:0}
+.faq-sum-q{padding:14px 0}
+.faq-sub[open]>.faq-sum-q{padding-bottom:8px}
+.faq-q{font-weight:600;font-size:var(--fs-17);line-height:1.45;margin:0;color:var(--ink);transition:color .15s}
+.faq-sum-q:hover .faq-q,.faq-sum-q:focus-visible .faq-q{color:var(--ember-hi)}
+.faq-block .faq-a{margin:0 0 12px;color:var(--ash);line-height:1.6;max-width:72ch}
+.faq-sub:last-child .faq-a{margin-bottom:0}
 .faq-contacts{font-weight:600}
 .faq-soon{color:var(--ember-hi);border-bottom:1px dashed rgba(255,139,54,.5)}
 .faq-note{color:var(--ash);font-size:var(--fs-15);max-width:70ch}
+@keyframes faqIn{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+@media (max-width:600px){
+  .faq-sum{gap:12px;padding:15px 0}
+  .faq-h2{font-size:var(--fs-17);line-height:1.35}
+  .faq-mark{width:24px;height:24px}
+  .faq-mark::before,.faq-mark::after{width:10px}
+  .faq-mark-sm{width:20px;height:20px}
+  .faq-sum-q{padding:13px 0}
+}
+@media (prefers-reduced-motion:reduce){
+  .faq-body{animation:none}
+  .faq-mark,.faq-h2,.faq-q{transition:none}
+}
 .settings-offline{color:var(--ash);font-size:var(--fs-15);margin:22px 0 0}
 .settings-offline .linkbtn{margin-left:6px}
 
