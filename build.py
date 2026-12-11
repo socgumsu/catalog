@@ -1279,6 +1279,117 @@ def write(path, text):
     path.write_text(text, encoding="utf-8")
 
 
+def load_changelog(report):
+    """Читает data/changelog.json — главы для страницы «Что нового» (/changelog/).
+
+    Формат: {"chapters": [{"title": "...", "lead": "...", "entries": [...]}]}.
+    Можно и без глав: {"entries": [...]} — тогда главы соберутся по полю chapter.
+    Пункт: date (ГГГГ-ММ-ДД), tag, title, lead, points (список строк),
+    images (список {src, alt, caption}); src — путь от корня сайта, например
+    assets/changelog/foo.webp, или полный http(s)-адрес.
+    """
+    path = ROOT / "data" / "changelog.json"
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        report.warn("Что нового", 0, f"Не удалось прочитать data/changelog.json: {e}. Страница собрана пустой.")
+        return []
+    if isinstance(raw, list):
+        raw = {"entries": raw}
+    if not isinstance(raw, dict):
+        report.warn("Что нового", 0, "data/changelog.json должен содержать объект с chapters или entries.")
+        return []
+
+    chapters_raw = raw.get("chapters")
+    if chapters_raw is None:
+        grouped = OrderedDict()
+        for item in raw.get("entries") or []:
+            if not isinstance(item, dict):
+                continue
+            chapter = str(item.get("chapter") or "Обновления").strip() or "Обновления"
+            grouped.setdefault(chapter, []).append(item)
+        chapters_raw = [{"title": title, "entries": items} for title, items in grouped.items()]
+
+    chapters, used_anchors = [], set()
+    for chapter in chapters_raw or []:
+        if not isinstance(chapter, dict):
+            continue
+        chapter_title = str(chapter.get("title") or "").strip()
+        if not chapter_title:
+            report.warn("Что нового", 0, "В data/changelog.json пропущена глава без title.")
+            continue
+        entries = []
+        for item in chapter.get("entries") or []:
+            if not isinstance(item, dict):
+                continue
+            entry_title = str(item.get("title") or "").strip()
+            if not entry_title:
+                report.warn("Что нового", 0, f"В главе «{chapter_title}» пропущен пункт без title.")
+                continue
+            date_raw = str(item.get("date") or "").strip()
+            date_obj = None
+            if date_raw:
+                try:
+                    date_obj = dt.date.fromisoformat(date_raw)
+                except ValueError:
+                    report.warn("Что нового", 0, f"Дата «{date_raw}» в главе «{chapter_title}» не по формату ГГГГ-ММ-ДД.")
+            points = []
+            points_raw = item.get("points") or []
+            if isinstance(points_raw, str):
+                points_raw = [points_raw]
+            for p in points_raw:
+                p = str(p).strip()
+                if p:
+                    points.append(p)
+            images = []
+            images_raw = item.get("images") or []
+            if isinstance(images_raw, (dict, str)):
+                images_raw = [images_raw]
+            for image in images_raw:
+                if isinstance(image, str):
+                    image = {"src": image}
+                if not isinstance(image, dict):
+                    continue
+                src = str(image.get("src") or "").strip()
+                if not src:
+                    continue
+                external = bool(re.match(r"^https?://", src, re.I))
+                if not external:
+                    src = src.lstrip("/")
+                images.append({
+                    "src": src,
+                    "external": external,
+                    "alt": str(image.get("alt") or entry_title).strip(),
+                    "caption": str(image.get("caption") or "").strip(),
+                })
+            entries.append({
+                "date": date_obj.isoformat() if date_obj else "",
+                "date_ru": ru_date(date_obj) if date_obj else date_raw,
+                "tag": str(item.get("tag") or "").strip(),
+                "title": entry_title,
+                "lead": str(item.get("lead") or "").strip(),
+                "points": points,
+                "images": images,
+            })
+        if not entries:
+            continue
+        anchor_base = "chapter-" + slugify(chapter_title)
+        anchor, n = anchor_base, 2
+        while anchor in used_anchors:
+            anchor = f"{anchor_base}-{n}"
+            n += 1
+        used_anchors.add(anchor)
+        chapters.append({
+            "title": chapter_title,
+            "anchor": anchor,
+            "lead": str(chapter.get("lead") or "").strip(),
+            "entries": entries,
+        })
+    return chapters
+
+
 def build_site(concerts, directions, numbers, people, report, demo, source, admin_raw=None):
     cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     site_url = cfg.get("site_url", "").rstrip("/")
@@ -1329,6 +1440,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         return None
 
     env = make_env()
+    changelog = load_changelog(report)
     today = dt.date.today().isoformat()
     fbc = cfg.get("firebase") or {}
     firebase = {k: fbc[k] for k in ("apiKey", "authDomain", "projectId", "appId") if fbc.get(k)} if fbc.get("apiKey") and fbc.get("projectId") else None
@@ -1342,6 +1454,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
                       home_label=cfg.get("home_label", ""), demo=demo, brand_font=bool(brand_font),
                       lead=cfg.get("lead", ""), forms=list(FORMS),
                       build_date=dt.date.today().strftime("%d.%m.%Y"), build_year=dt.date.today().year,
+                      changelog_count=sum(len(ch["entries"]) for ch in changelog),
                       stat_numbers=stat["numbers"], stat_concerts=stat["concerts"], stat_people=stat["people"],
                       stat_numbers_n=len(numbers), stat_concerts_n=len(concerts))
 
@@ -1533,6 +1646,13 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             page_title=f"{_ltitle}: {cfg['site_title']}", canonical=f"{site_url}/{_slug}/" if site_url else "",
             og_image="", description=_llead, **ctx_common))
 
+    # страница «Что нового»: собирается всегда, даже пустой; ссылка в подвале — после первой записи
+    write(TMP / "changelog" / "index.html", env.get_template("changelog.html").render(
+        root="../", chapters=changelog, page_title=f"Что нового: {cfg['site_title']}",
+        canonical=f"{site_url}/changelog/" if site_url and changelog else "", og_image="",
+        description="Что меняется в каталоге номеров СоцГума: обновления по главам, с примерами и фотографиями.",
+        **ctx_common))
+
     # работа без сети: манифест приложения, страница «нет соединения», сервис-воркер
     write(TMP / "manifest.webmanifest", json.dumps({
         "name": cfg["site_title"], "short_name": "СоцГум", "description": cfg.get("lead", ""), "lang": "ru",
@@ -1645,6 +1765,8 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         if firebase:
             urls.append(f"{site_url}/faq/")
         urls += [f"{site_url}/{s}/" for s in ("cookies", "privacy", "terms", "recommendations")]
+        if changelog:
+            urls.append(f"{site_url}/changelog/")
         write(TMP / "sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
               + "".join(f"<url><loc>{html.escape(u)}</loc></url>\n" for u in urls) + "</urlset>\n")
         write(TMP / "robots.txt", f"User-agent: *\nAllow: /\nSitemap: {site_url}/sitemap.xml\n")

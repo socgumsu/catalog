@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block body_class %}page-changelog{% endblock %}
+{% block head_extra %}{% if not chapters %}<meta name="robots" content="noindex">{% endif %}{% endblock %}
+{% block main %}
+<section class="changelog">
+  <header class="cl-head">
+    <p class="cl-kicker">Обновления сайта</p>
+    <h1>Что нового</h1>
+    <p class="cl-lead">Здесь мы рассказываем, что изменилось в каталоге: по главам, по пунктам и с фотографиями. Можно вернуться и посмотреть, как сайт менялся.</p>
+    {% if chapters %}
+    <nav class="cl-nav" aria-label="Главы обновлений">
+      {% for ch in chapters %}<a href="#{{ ch.anchor }}">{{ ch.title }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+  </header>
+
+  {% if chapters %}
+  <div class="cl-chapters">
+    {% for ch in chapters %}
+    <section class="cl-chapter" id="{{ ch.anchor }}">
+      <header class="cl-chapter-head">
+        <span class="cl-chapter-num" aria-hidden="true">{{ "%02d"|format(loop.index) }}</span>
+        <div>
+          <p class="cl-chapter-kicker">Глава {{ loop.index }}</p>
+          <h2 class="cl-chapter-title">{{ ch.title }}</h2>
+          {% if ch.lead %}<p class="cl-chapter-lead">{{ ch.lead }}</p>{% endif %}
+        </div>
+      </header>
+      <div class="cl-list">
+        {% for e in ch.entries %}
+        <article class="cl-entry">
+          <div class="cl-entry-top">
+            {% if e.date_ru %}<time class="cl-date"{% if e.date %} datetime="{{ e.date }}"{% endif %}>{{ e.date_ru }}</time>{% endif %}
+            {% if e.tag %}<span class="cl-tag">{{ e.tag }}</span>{% endif %}
+          </div>
+          <h3>{{ e.title }}</h3>
+          {% if e.lead %}<p class="cl-entry-lead">{{ e.lead }}</p>{% endif %}
+          {% if e.points %}
+          <ul class="cl-points">
+            {% for p in e.points %}<li>{{ p }}</li>{% endfor %}
+          </ul>
+          {% endif %}
+          {% if e.images %}
+          <div class="cl-shots{% if e.images|length == 2 %} cl-shots-2{% endif %}">
+            {% for img in e.images %}
+            <figure class="cl-shot">
+              <img src="{% if img.external %}{{ img.src }}{% else %}{{ root }}{{ img.src }}{% endif %}" alt="{{ img.alt }}" loading="lazy" decoding="async">
+              {% if img.caption %}<figcaption>{{ img.caption }}</figcaption>{% endif %}
+            </figure>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  <p class="cl-more">Страница обновляется вместе с сайтом. Старые записи остаются — можно посмотреть, с чего всё начиналось.</p>
+  {% else %}
+  <div class="cl-empty">
+    <p class="cl-empty-mark" aria-hidden="true">✦</p>
+    <div>
+      <h2>Пока обновлений нет</h2>
+      <p>Страница уже готова: здесь появятся главы о том, что изменилось на сайте. Первая — вместе с ближайшим обновлением.</p>
+      <p class="cl-empty-hint">А пока можно посмотреть <a href="{{ root or './' }}">каталог номеров</a> или узнать, <a href="{{ root or './' }}faq/">как всё устроено</a>.</p>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

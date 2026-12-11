@@ -75,6 +75,7 @@
       <a href="{{ root or './' }}hot/">Обсуждаемое</a>
       <a href="{{ root or './' }}add/">Добавить в каталог</a>
       <a href="{{ root or './' }}faq/">Как это работает</a>{% endif %}
+      {% if changelog_count %}<a href="{{ root or './' }}changelog/">Что нового</a>{% endif %}
       {% if home_url %}<a href="{{ home_url }}">{{ home_label }}</a>{% endif %}
     </nav>
     <div class="foot-legal">
