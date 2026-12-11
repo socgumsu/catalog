@@ -68,14 +68,13 @@
     var bar = el("aside", { class: "cookie-bar", role: "dialog", "aria-label": "Использование cookie" }, [
       el("p", { class: "cookie-text" }, [
         el("b", { text: "Мы используем cookie. " }),
-        "Они нужны, чтобы работал вход и сохранялся каталог, а аналитика включается только с вашего согласия. ",
         link("cookies/", "Подробнее"),
-        "."
+        ". ",
+        el("button", { class: "cookie-more", type: "button", text: "Настроить", onclick: function () { openSettings(); } })
       ]),
       el("div", { class: "cookie-actions" }, [
         el("button", { class: "btn btn-s", type: "button", text: "Принять все", onclick: function () { savePrefs({ analytics: true }); hideBar(); } }),
-        el("button", { class: "btn btn-s btn-ghost", type: "button", text: "Только необходимые", onclick: function () { savePrefs({ analytics: false }); hideBar(); } }),
-        el("button", { class: "btn btn-s btn-ghost", type: "button", text: "Настроить", onclick: function () { openSettings(); } })
+        el("button", { class: "btn btn-s btn-ghost", type: "button", text: "Только необходимые", onclick: function () { savePrefs({ analytics: false }); hideBar(); } })
       ])
     ]);
     document.body.appendChild(bar);

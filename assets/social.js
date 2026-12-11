@@ -3105,7 +3105,7 @@
       if (opts.sub) sec.append(el("p", { class: "acc-sub", text: opts.sub }));
       return sec;
     }
-    function accEmpty(text) { return el("p", { class: "acc-empty", text: text }); }
+    function accEmpty(text, action) { return el("p", { class: "acc-empty" }, text, action ? " " : null, action || null); }
     function accName(name) { return name || "без имени"; }
     function accNav() {
       var nav = el("nav", { class: "acc-nav", "aria-label": "Разделы кабинета" });
@@ -3154,7 +3154,7 @@
 
       var mineIds = Object.keys(state.claims);
       var pages = accBlock("Мои страницы", { id: "acc-pages", count: mineIds.length, sub: "Страницы каталога, которые вы ведёте: фото, описание и ссылки." });
-      if (!mineIds.length) pages.append(accEmpty("Пока нет. Откройте свою страницу в каталоге и нажмите «Это моя страница». После подтверждения она станет вашим кабинетом: фото и описание общие, а ссылкой на страницу можно делиться."));
+      if (!mineIds.length) pages.append(accEmpty("Пока нет. Откройте свою страницу в каталоге и нажмите «Это моя страница». После подтверждения она станет вашим кабинетом: фото и описание общие, а ссылкой на страницу можно делиться.", el("a", { href: ROOT, text: "Открыть каталог" })));
       else {
         var ul = el("div", { class: "my-pages" });
         mineIds.forEach(function (pid) {
@@ -3193,7 +3193,7 @@
 
       if (state.admin) {
         var pb = accBlock("Заявки на подтверждение", { id: "acc-pending", count: pending.length, sub: "Кто просит подтвердить страницу каталога. Проверьте, что это тот человек." });
-        if (!pending.length) pb.append(accEmpty("Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь."));
+        if (!pending.length) pb.append(accEmpty("Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь — с именем аккаунта, чтобы вы могли проверить, что это тот человек."));
         else {
           var pl = el("ul", { class: "acc-rows" });
           pending.forEach(function (c) {
@@ -3210,7 +3210,7 @@
         box.append(pb);
 
         var ab = accBlock("Спорные страницы", { id: "acc-appeals", count: appeals.length, sub: "Человек считает, что страница его, хотя заявка уже подана с другого аккаунта." });
-        if (!appeals.length) ab.append(accEmpty("Спорных страниц нет."));
+        if (!appeals.length) ab.append(accEmpty("Спорных страниц нет — все заявки поданы с одного аккаунта. Если появится спор, здесь можно будет передать страницу другому человеку."));
         else {
           var al0 = el("ul", { class: "acc-rows" });
           appeals.forEach(function (a) {
@@ -3234,7 +3234,7 @@
         box.append(ab);
 
         var apb = accBlock("Подтверждённые страницы", { id: "acc-approved", count: approved.length, sub: "Страницы, к которым уже открыт доступ. Здесь можно отозвать доступ." });
-        if (!approved.length) apb.append(accEmpty("Подтверждённых страниц пока нет."));
+        if (!approved.length) apb.append(accEmpty("Подтверждённых страниц пока нет. Подтвердите заявку — и страница появится здесь, чтобы можно было отозвать доступ.", el("a", { href: "#acc-pending", text: "Перейти к заявкам" })));
         else {
           var al = el("ul", { class: "acc-rows" });
           approved.forEach(function (c) {
@@ -5332,7 +5332,17 @@
           el("button", { type: "button", class: "linkbtn", text: "Сбросить поиск", onclick: function () { A.q = ""; draw(); } })));
       }
       if (!list.length) {
-        wrap.append(el("p", { class: "c-hint", text: q ? "По запросу «" + A.q + "» ничего не найдено. Проверьте раскладку или сбросьте поиск." : "В этом разделе пока пусто." }));
+        if (q) {
+          wrap.append(emptyState("Ничего не найдено", "По запросу «" + A.q + "» нет совпадений. Проверьте раскладку или сбросьте поиск.",
+            el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Сбросить поиск", onclick: function () { A.q = ""; draw(); } }), "⌕"));
+        } else {
+          var hint = A.tab === "concerts"
+            ? { icon: "▤", title: "Концертов пока нет", text: "Концерт появляется после заявки или правки в таблице. Начните с концерта — потом добавите его номера.", href: "add/#concert", action: "Добавить концерт" }
+            : A.tab === "people"
+            ? { icon: "☺", title: "Людей пока нет", text: "Люди появляются из номеров: постановщики, участники и замыкающие. Если в таблице они уже есть — обновите список в кабинете.", href: "account/", action: "Открыть кабинет" }
+            : { icon: "♪", title: "Номеров пока нет", text: "Номер можно добавить заявкой: название, направление и участники. После проверки он появится в каталоге.", href: "add/#number", action: "Добавить номер" };
+          wrap.append(emptyState(hint.title, hint.text, el("a", { class: "btn btn-s", href: ROOT + hint.href, text: hint.action }), hint.icon));
+        }
         return wrap;
       }
       var ul = el("ul", { class: "adm-list" });
@@ -5473,7 +5483,8 @@
         return f.root;
       }
       if (!A.subs.length) {
-        f.body.append(el("p", { class: "c-hint", text: "Заявок пока нет. Всё, что пришлют через страницу «Дополнить номер», появится здесь." }));
+        f.body.append(emptyState("Заявок пока нет", "Всё, что пришлют через «Добавить в каталог» или «Дополнить номер», появится здесь до проверки.",
+          el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/#patch", text: "Дополнить номер" }), "✎"));
         return f.root;
       }
       var ul = el("ul", { class: "adm-queue-list" });

@@ -1320,6 +1320,8 @@ body.lb-on{overflow:hidden}
 .conc-nums li{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:4px 0;border-bottom:1px solid rgba(52,39,27,.55)}
 .conc-nums a{color:var(--ink)}
 .conc-nums a:hover{color:var(--ink)}
+.conc-empty{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:12px 0 0}
+.conc-empty .c-hint{margin:0;max-width:62ch}
 .conc-num-s{color:var(--ash);font-size:var(--fs-13)}
 
 /* Форма номера: выбор направления иконками и поиск концерта */
@@ -1564,6 +1566,8 @@ body.lb-on{overflow:hidden}
 .cookie-bar{position:fixed;left:0;right:0;bottom:0;z-index:120;display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:14px clamp(14px,4vw,28px);background:rgba(9,5,0,.97);border-top:1px solid var(--line);box-shadow:0 -12px 30px rgba(0,0,0,.45)}
 .cookie-text{margin:0;flex:1 1 420px;min-width:0;max-width:820px;color:var(--ash);font-size:var(--fs-13);line-height:1.5}
 .cookie-text a{color:var(--ember);text-decoration:underline;text-underline-offset:2px}
+.cookie-more{padding:0;border:0;background:none;color:var(--ember);font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.cookie-more:hover{color:var(--ink)}
 .cookie-actions{display:flex;gap:8px;flex-wrap:wrap}
 .cookie-actions .btn{white-space:nowrap}
 
@@ -1597,9 +1601,10 @@ body.lb-on{overflow:hidden}
 .age-mark{display:inline-block;margin-left:4px;padding:1px 6px;border:1px solid var(--line);border-radius:4px;color:var(--ink);font-weight:700;font-size:var(--fs-12)}
 
 @media (max-width:640px){
-  .cookie-bar{padding:12px 14px;gap:10px}
-  .cookie-actions{width:100%}
-  .cookie-actions .btn{flex:1 1 0}
+  .cookie-bar{padding:10px 12px;gap:8px}
+  .cookie-text{font-size:var(--fs-12);line-height:1.35}
+  .cookie-actions{width:100%;gap:8px}
+  .cookie-actions .btn{flex:1 1 0;padding:8px 10px;font-size:var(--fs-13)}
   .slow-note{left:10px;right:10px;bottom:10px;max-width:none}
   .slow-actions{flex-direction:row}
 }
@@ -1753,6 +1758,8 @@ body.has-cookie-bar{padding-bottom:calc(var(--cookie-h, 100px) + 10px)}
 .acc-sub{max-width:68ch;margin:0;color:var(--ash);font-size:var(--fs-15)}
 .acc-note{max-width:68ch;margin:0;padding:10px 12px;border-left:2px solid var(--ember);border-radius:0 8px 8px 0;background:rgba(255,139,54,.07);color:var(--ash);font-size:var(--fs-13);line-height:1.5}
 .acc-empty{margin:0;padding:14px 16px;border:1px dashed var(--line);border-radius:var(--r);color:var(--ash);font-size:var(--fs-15)}
+.acc-empty a{color:var(--ember)}
+.acc-empty a:hover{color:var(--ink)}
 .acc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .acc-rows{display:grid;margin:0;padding:0;list-style:none}
 .acc-item{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 18px;flex-wrap:wrap;padding:12px 0;border-top:1px solid rgba(255,255,255,.06)}

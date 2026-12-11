@@ -1646,7 +1646,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             urls.append(f"{site_url}/faq/")
         urls += [f"{site_url}/{s}/" for s in ("cookies", "privacy", "terms", "recommendations")]
         write(TMP / "sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-              + "".join(f"<url><loc>{html.escape(u)}</loc><lastmod>{today}</lastmod></url>\n" for u in urls) + "</urlset>\n")
+              + "".join(f"<url><loc>{html.escape(u)}</loc></url>\n" for u in urls) + "</urlset>\n")
         write(TMP / "robots.txt", f"User-agent: *\nAllow: /\nSitemap: {site_url}/sitemap.xml\n")
     write(TMP / ".nojekyll", "")
     return TMP
