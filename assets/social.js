@@ -692,21 +692,24 @@
   function approvedPids() {
     return Object.keys(state.claims).filter(function (p) { return state.claims[p].status === "approved"; });
   }
-  /* Фото владельца подтягивается на страницу, если у страницы своего фото ещё нет. Возвращает актуальный профиль. */
+  /* Фото у аккаунта одно: если у аккаунта есть снимок, страница получает его же
+     (в том числе вместо старого, оставшегося до подтверждения). Пустое фото страницу
+     не затирает: снимок, загруженный администратором, остаётся запасным. */
   function ownProfile(pid) {
     return profileCached(pid).then(function (p) {
-      var a = state.user && avatars[state.user.uid];
-      if ((p && p.avatar) || !a) return p;
+      var a = state.user && (avatars[state.user.uid] || "") || "";
+      if (!a || (p && (p.avatar || "") === a)) return p;
       return writeProfile(pid, { avatar: a }).then(function () { return profileCached(pid, true); }, function () { return p; });
     });
   }
-  /* Подтверждение заявки администратором: фото человека сразу переходит на его страницу. */
+  /* Подтверждение заявки администратором: фото аккаунта сразу переходит на страницу,
+     даже если там уже лежал старый снимок. */
   function approveClaim(pid, uid) {
     return fb.f.updateDoc(fdoc("claims/" + pid), { status: "approved" }).then(function () {
       cdrop("me:"); cdrop("pub:"); cdrop("admin:");
-      return Promise.all([loadAvatars([uid], true), profileCached(pid, true)]).then(function (r) {
+      return Promise.all([loadAvatars([uid], true), profileCached(pid, true)]).then(function () {
         var a = avatars[uid];
-        if (a && !(r[1] && r[1].avatar)) return writeProfile(pid, { avatar: a });
+        if (a) return writeProfile(pid, { avatar: a });
       }).catch(function () { });
     });
   }
@@ -794,39 +797,39 @@
     } });
     return b;
   }
-  /* Редактор страницы: описание, ссылка, фото. own: владелец правит свою страницу, и фото общее с аккаунтом. */
+  /* Редактор страницы: описание, ссылка, фото. own: владелец правит свою страницу;
+     фото у него одно с аккаунтом, поэтому отдельной загрузки здесь нет. */
   function profileEditor(pid, profile, aboutDefault, own, done) {
     var ta = el("textarea", { class: "c-input", rows: "5", maxlength: "2000", "aria-label": "О себе", placeholder: "Коротко о себе" });
     ta.value = profile && profile.bio || aboutDefault || "";
     var link = el("input", { class: "c-input", type: "url", maxlength: "300", "aria-label": "Ссылка", placeholder: "https://vk.com/…" });
     link.value = profile && profile.link || "";
     var avatar = profile && profile.avatar || "";
-    var prev = el("img", { class: "avatar avatar-l", alt: "", hidden: !avatar, src: avatar || null });
     var wrap;
-    var file = el("input", { type: "file", accept: "image/*", "aria-label": "Фото", hidden: true, onchange: function () {
-      var f = file.files[0]; if (!f) return;
-      file.value = "";
-      (own ? avatarLimitLeft() : Promise.resolve()).then(function () { return cropDialog(f); }).then(function (blob) {
-        if (own) {
-          note(wrap, "Загружаем…");
-          return setMyAvatar(blob).then(function (big) { avatar = big; prev.src = big; prev.hidden = false; note(wrap, "Фото отправлено на проверку.", "ok"); done && done(); });
-        }
-        return shrink(blob).then(function (data) { avatar = data; prev.src = data; prev.hidden = false; });
-      }).catch(function (e) {
-        if (e && e.cancelled) return;
-        note(wrap, e && e.code ? errText(e) : (e && e.message) || "Не удалось загрузить фото.", "err");
-      });
-    } });
-    var removeBtn = el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () {
-      if (own) {
-        clearMyAvatar().then(function () { avatar = ""; prev.hidden = true; note(wrap, "Фото убрано.", "ok"); done && done(); }, function (e) { note(wrap, errText(e), "err"); });
-      } else { avatar = ""; prev.hidden = true; }
-    } });
+    var photo;
+    if (own) {
+      photo = el("p", { class: "c-hint" }, "Фото одно на аккаунт и на эту страницу. Заменить его можно в ",
+        el("a", { href: ROOT + "settings/", text: "настройках профиля" }), ".");
+    } else {
+      var prev = el("img", { class: "avatar avatar-l", alt: "", hidden: !avatar, src: avatar || null });
+      var file = el("input", { type: "file", accept: "image/*", "aria-label": "Фото", hidden: true, onchange: function () {
+        var f = file.files[0]; if (!f) return;
+        file.value = "";
+        cropDialog(f).then(function (blob) {
+          return shrink(blob).then(function (data) { avatar = data; prev.src = data; prev.hidden = false; });
+        }).catch(function (e) {
+          if (e && e.cancelled) return;
+          note(wrap, e && e.code ? errText(e) : (e && e.message) || "Не удалось загрузить фото.", "err");
+        });
+      } });
+      var removeBtn = el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () {
+        avatar = ""; prev.hidden = true;
+      } });
+      photo = el("div", { class: "c-row" }, prev,
+        el("button", { type: "button", class: "btn btn-s", text: "Загрузить фото", onclick: function () { file.click(); } }), removeBtn, file);
+    }
     wrap = el("div", { class: "edit-box" },
-      el("label", null, "О себе", ta), el("label", null, "Ссылка (сайт или страница)", link),
-      el("div", { class: "c-row" }, prev,
-        el("button", { type: "button", class: "btn btn-s", text: "Загрузить фото", onclick: function () { file.click(); } }), removeBtn, file),
-      own ? el("p", { class: "c-hint", text: "Это же фото показывается рядом с вашими комментариями." }) : null,
+      el("label", null, "О себе", ta), el("label", null, "Ссылка (сайт или страница)", link), photo,
       el("div", { class: "c-row" }, el("button", { type: "button", class: "btn", text: "Сохранить", onclick: function () {
         var l = link.value.trim();
         if (l && !/^https?:\/\//i.test(l)) { note(wrap, "Ссылка должна начинаться с https://", "err"); return; }
@@ -2038,7 +2041,7 @@
         profileCached(pid, fresh).then(function (v) { profile = v; }, function () { profile = null; })
       ]).then(function () {
         if (!approved()) return;
-        // фото владельца: подтягиваем на страницу, а гостям показываем фото аккаунта, пока у страницы нет своего
+        // фото владельца: подтягиваем на страницу; фото аккаунта — главное, фото профиля запасное
         return loadAvatars([claim.uid]).then(function () {
           if (mine()) return ownProfile(pid).then(function (p) { profile = p; });
         }).catch(function () { });
@@ -2062,7 +2065,9 @@
         }
         linkEl.hidden = false;
       }
-      var av = profile && profile.avatar || (approved() && avatars[claim.uid]) || "";
+      /* фото одно: у подтверждённой страницы всегда показываем фото аккаунта, даже если
+         в профиле остался старый снимок; профиль — запасной вариант, если у аккаунта фото нет */
+      var av = (approved() && avatars[claim.uid]) || (profile && profile.avatar) || "";
       if (avatarEl) { if (av) { avatarEl.src = av; avatarEl.hidden = false; } else avatarEl.hidden = true; }
       var socEl = document.getElementById("p-social");
       if (socEl) {
@@ -3107,13 +3112,14 @@
         file.value = "";
         avatarLimitLeft().then(function () { return cropDialog(f); }).then(function (blob) {
           note(wrap, "Загружаем…");
-          return setMyAvatar(blob).then(function () { note(wrap, "Фото сохранено.", "ok"); return loadMine(); }).then(draw);
+          return setMyAvatar(blob).then(function () { note(wrap, "Фото отправлено на проверку.", "ok"); return loadMine(); }).then(draw);
         }).catch(function (e) {
           if (e && e.cancelled) return;
           note(wrap, e && e.code ? errText(e) : (e && e.message) || "Не удалось загрузить фото.", "err");
         });
       } });
-      var on = approvedPids().length ? " и на вашей странице" : "";
+      var hasPages = approvedPids().length > 0;
+      var on = hasPages ? " и на вашей странице" : "";
       var st = avatarStatus[u.uid] || "";
       var shown = avatars[u.uid] || (st === "pending" ? (avatarPending[u.uid] || "") : "");
       wrap.append(shown
@@ -3123,8 +3129,8 @@
           el("button", { type: "button", class: "btn btn-s", text: avatars[u.uid] ? "Заменить фото" : st === "pending" ? "Выбрать другое" : "Загрузить фото", onclick: function () { file.click(); } }),
           (avatars[u.uid] || st === "pending") && el("button", { type: "button", class: "linkbtn", text: "Убрать фото", onclick: function () { clearMyAvatar().then(loadMine).then(draw, function (e) { note(wrap, errText(e), "err"); }); } }),
           st === "pending"
-            ? el("p", { class: "c-hint", text: "Фото на проверке: администратор увидит его в кабинете и одобрит или отклонит. Пока оно видно только вам." })
-            : el("p", { class: "c-hint", text: "Фото видно рядом с вашими комментариями" + on + ". Менять фото можно до " + LIM.avatars + " раз в месяц. Подойдёт любая картинка, она сожмётся и обрежется до квадрата." }),
+            ? el("p", { class: "c-hint", text: "Фото на проверке: администратор увидит его в кабинете и одобрит или отклонит. Пока оно видно только вам. После одобрения появится рядом с комментариями" + on + "." })
+            : el("p", { class: "c-hint", text: "Фото одно на аккаунт" + (hasPages ? " и на вашу страницу" : "") + ". После одобрения оно появится рядом с комментариями" + on + ". Менять фото можно до " + LIM.avatars + " раз в месяц. Подойдёт любая картинка, она сожмётся и обрежется до квадрата." }),
           st === "pending" && state.admin ? el("p", { class: "c-hint" }, "Проверить можно в ", el("a", { href: ROOT + "admin/", text: "правке каталога" }), ".") : null,
           st === "rejected" ? el("p", { class: "c-hint", text: "Фото отклонено модератором — загрузите другое." }) : null),
         file);
@@ -3196,7 +3202,8 @@
         var ul = el("div", { class: "my-pages" });
         mineIds.forEach(function (pid) {
           var ok = state.claims[pid].status === "approved", pr = myProfiles[pid] || {};
-          var shown = pr.avatar || avatars[state.user.uid] || "";
+          var st = avatarStatus[state.user.uid] || "";
+          var shown = avatars[state.user.uid] || (st === "pending" ? (avatarPending[state.user.uid] || "") : "") || pr.avatar || "";
           var card = el("div", { class: "my-page" },
             shown ? el("img", { class: "avatar avatar-l", src: shown, alt: "" }) : avatarNode(state.user.uid, nameOf(pid), "l"),
             el("div", { class: "my-page-body" },
@@ -3204,7 +3211,7 @@
                 el("span", { class: "badge" + (ok ? "" : " badge-off"), text: ok ? "подтверждена" : "ждёт подтверждения" })),
               ok && pr.bio ? el("p", { class: "c-hint my-page-bio", text: pr.bio.length > 160 ? pr.bio.slice(0, 160) + "…" : pr.bio }) : null,
               ok ? el("div", { class: "c-row" }, shareButton(pid, nameOf(pid)), el("a", { class: "btn btn-s btn-ghost", href: ROOT + "p/" + pid + "/", text: "Открыть страницу" })) : null),
-            ok ? el("details", { class: "edit-box my-page-edit" }, el("summary", { text: "Описание, ссылка и фото" }),
+            ok ? el("details", { class: "edit-box my-page-edit" }, el("summary", { text: "Описание и ссылка" }),
               profileEditor(pid, pr, "", true, function () { loadMine().then(draw); })) : null);
           ul.append(card);
         });
@@ -3489,7 +3496,7 @@
     function reloadAll() { usage = null; return Promise.all([loadUsage(), loadProf()]).then(draw); }
 
     function avatarCard() {
-      var u = state.user, c = card("Фото", "Фото можно менять " + LIM.avatars + " раза в месяц. Оно сразу появится рядом с вашими комментариями и на вашей странице. Подойдёт любая картинка: окно поможет выбрать, что войдёт в круг.");
+      var u = state.user, c = card("Фото", "Фото можно менять " + LIM.avatars + " раза в месяц. Оно одно на аккаунт и на подтверждённую страницу: после одобрения появится рядом с комментариями и на странице. Подойдёт любая картинка: окно поможет выбрать, что войдёт в круг.");
       var l = left("m", "avatars", LIM.avatars);
       if (l !== null) c.append(el("p", { class: "c-hint", text: "Осталось смен в этом месяце: " + l + " из " + LIM.avatars + "." }));
       c.append(el("p", { class: "c-hint", text: "На другом устройстве фото в вашем аккаунте может поменяться не сразу, а через какое-то время (до двух недель). Чтобы увидеть новое фото быстрее, выйдите из профиля и войдите снова." }));
