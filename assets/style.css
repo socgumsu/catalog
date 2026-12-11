@@ -234,6 +234,8 @@ span.tc{border-color:var(--line);color:var(--ash)}
 .auth-body{padding:24px;display:grid;gap:14px}
 .auth-form{display:grid;gap:12px}
 .auth-form label{display:grid;gap:6px;color:var(--ash);font-size:var(--fs-17)}
+.auth-names{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:480px){.auth-names{grid-template-columns:1fr}}
 .auth-or{text-align:center}
 .auth-links{display:flex;gap:18px;flex-wrap:wrap}
 .btn-wide{width:100%;text-align:center}

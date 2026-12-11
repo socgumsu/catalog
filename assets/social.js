@@ -297,10 +297,12 @@
       return d && typeof d === "object" ? d : null;
     } catch (e) { return null; }
   }
-  function saveAuthDraft(mode, name, email) {
+  function saveAuthDraft(mode, first, last, email) {
     try {
-      if (!name && !email) window.sessionStorage.removeItem(AUTH_DRAFT_KEY);
-      else window.sessionStorage.setItem(AUTH_DRAFT_KEY, JSON.stringify({ m: mode, n: name, e: email }));
+      first = String(first || "").trim();
+      last = String(last || "").trim();
+      if (!first && !last && !email) window.sessionStorage.removeItem(AUTH_DRAFT_KEY);
+      else window.sessionStorage.setItem(AUTH_DRAFT_KEY, JSON.stringify({ m: mode, f: first, l: last, e: email }));
     } catch (e) { }
   }
   function clearAuthDraft() {
@@ -342,10 +344,21 @@
 
     var draft = readAuthDraft();
     var mode = draft && (draft.m === "register" || draft.m === "reset") ? draft.m : "login";
-    var saved = { name: (draft && draft.n) || "", email: (draft && draft.e) || "" };
-    var restored = !!(draft && (saved.name || saved.email));
+    var saved = { first: "", last: "", email: (draft && draft.e) || "" };
+    if (draft) {
+      if (draft.f != null || draft.l != null) {
+        saved.first = draft.f || "";
+        saved.last = draft.l || "";
+      } else if (draft.n) {
+        // черновик старого образца: одно поле «имя и фамилия» — раскладываем по первому пробелу
+        var oldName = String(draft.n).trim().split(/\s+/);
+        saved.first = oldName.shift() || "";
+        saved.last = oldName.join(" ");
+      }
+    }
+    var restored = !!(draft && (saved.first || saved.last || saved.email));
     var passMemory = "";
-    var dirty = !!(saved.name || saved.email);   // восстановленный черновик тоже считаем введённым
+    var dirty = !!(saved.first || saved.last || saved.email);   // восстановленный черновик тоже считаем введённым
     var confirmBar = null;
     var saveTimer = 0;
 
@@ -354,7 +367,7 @@
     dlg.append(body);
     document.body.append(dlg);
 
-    function saveNow() { clearTimeout(saveTimer); saveAuthDraft(mode, saved.name, saved.email); }
+    function saveNow() { clearTimeout(saveTimer); saveAuthDraft(mode, saved.first, saved.last, saved.email); }
     function queueSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
     function hideConfirm() { if (confirmBar) { confirmBar.remove(); confirmBar = null; } }
     function closeDialog() { saveNow(); dlg.close(); }
@@ -399,35 +412,39 @@
         buttons.push(g);
         body.append(g, el("p", { class: "c-hint auth-or", text: "или по e-mail" }));
       }
-      var name = el("input", { class: "c-input", type: "text", autocomplete: "name", maxlength: "100", required: true, "aria-label": "Имя и фамилия", value: saved.name });
+      var first = reg ? el("input", { class: "c-input", type: "text", autocomplete: "given-name", maxlength: "50", required: true, "aria-label": "Имя", value: saved.first }) : null;
+      var last = reg ? el("input", { class: "c-input", type: "text", autocomplete: "family-name", maxlength: "60", required: true, "aria-label": "Фамилия", value: saved.last }) : null;
       var email = el("input", { class: "c-input", type: "email", autocomplete: "email", required: true, "aria-label": "E-mail", value: saved.email });
       var pass = el("input", { class: "c-input", type: "password", autocomplete: reg ? "new-password" : "current-password", minlength: "6", required: true, "aria-label": "Пароль" });
       pass.value = passMemory;
       function sync(ev) {
         dirty = true;
         var t = ev.target;
-        if (t === name) saved.name = t.value;
+        if (t === first) saved.first = t.value;
+        else if (t === last) saved.last = t.value;
         else if (t === email) saved.email = t.value;
         else if (t === pass) passMemory = t.value;
         queueSave();
       }
-      [name, email, pass].forEach(function (inp) { inp.addEventListener("input", sync); });
+      [first, last, email, pass].forEach(function (inp) { if (inp) inp.addEventListener("input", sync); });
       var submit = el("button", { type: "submit", class: "btn btn-wide", text: reset ? "Отправить письмо" : reg ? "Зарегистрироваться" : "Войти" });
       buttons.push(submit);
       var f = el("form", { class: "auth-form", onsubmit: function (ev) {
         ev.preventDefault();
         busy(true); note(body, "");
         var em = email.value.trim();
+        var fn = first ? first.value.trim().replace(/\s+/g, " ") : "";
+        var ln = last ? last.value.trim().replace(/\s+/g, " ") : "";
         saved.email = em;
-        if (name.value) saved.name = name.value;
+        if (reg) { saved.first = fn; saved.last = ln; }
         queueSave();
         if (reset) {
           fb.a.sendPasswordResetEmail(fb.auth, em).then(function () { busy(false); note(body, "Если такой e-mail зарегистрирован, мы отправили на него письмо со ссылкой для нового пароля.", "ok"); },
             function (e) { busy(false); note(body, authError(e), "err"); });
         } else if (reg) {
-          var nm = name.value.trim().replace(/\s+/g, " ");
-          if (nm.length < 2) { busy(false); note(body, "Укажите имя и фамилию.", "err"); return; }
-          saved.name = nm;
+          if (fn.length < 2) { busy(false); note(body, "Укажите имя.", "err"); first.focus(); return; }
+          if (ln.length < 2) { busy(false); note(body, "Укажите фамилию.", "err"); last.focus(); return; }
+          var nm = (fn + " " + ln).replace(/\s+/g, " ");
           finish(fb.a.createUserWithEmailAndPassword(fb.auth, em, pass.value).then(function (cred) {
             return fb.a.updateProfile(cred.user, { displayName: nm })
               .then(function () { return cred.user.getIdToken(true); })   // имя попадает в токен, по нему работают правила
@@ -438,8 +455,10 @@
           finish(fb.a.signInWithEmailAndPassword(fb.auth, em, pass.value));
         }
       } },
-        reg && el("label", null, "Имя и фамилия", name),
-        reg && el("p", { class: "c-hint", text: "Так вас увидят в комментариях. Постановщикам и замыкающим лучше написать имя так же, как в таблице: тогда страница подтвердится сразу." }),
+        reg && el("div", { class: "auth-names" },
+          el("label", null, "Имя", first),
+          el("label", null, "Фамилия", last)),
+        reg && el("p", { class: "c-hint", text: "Сначала имя, потом фамилия — так вас увидят в комментариях. Постановщикам и замыкающим лучше писать имя как в таблице." }),
         el("label", null, "E-mail", email),
         !reset && el("label", null, "Пароль" + (reg ? " (не меньше 6 символов)" : ""), pass),
         submit);
@@ -450,7 +469,7 @@
       if (mode === "login") links.append(el("button", { type: "button", class: "linkbtn", text: "Забыли пароль?", onclick: function () { saveNow(); mode = "reset"; draw(); } }));
       body.append(links, el("button", { type: "button", class: "linkbtn auth-close", text: "Закрыть", onclick: function () {
         closeDialog();
-        if (saved.name || saved.email) toast("Черновик сохранён: имя и e-mail останутся в окне входа.");
+        if (saved.first || saved.last || saved.email) toast("Черновик сохранён: можно продолжить с этого места.");
       } }));
       note(body, "");
     }
@@ -3481,10 +3500,10 @@
       return c;
     }
     function nickCard() {
-      var c = card("Ник", "Ник виден в комментариях и на вашей странице. Если он отличается от имени, имя стоит рядом в скобках. Менять можно до " + LIM.renames + " раз в месяц.");
+      var c = card("Ник", "Ник виден в комментариях и на вашей странице. Если он отличается от имени, имя стоит рядом в скобках. Если пишете настоящие имя и фамилию, сначала имя: «Марат Алиев». Менять можно до " + LIM.renames + " раз в месяц.");
       var l = left("m", "renames", LIM.renames);
       if (l !== null) c.append(el("p", { class: "c-hint", text: "Осталось смен в этом месяце: " + l + " из " + LIM.renames + "." }));
-      var inp = el("input", { class: "c-input", type: "text", maxlength: "40", "aria-label": "Ник" });
+      var inp = el("input", { class: "c-input", type: "text", maxlength: "40", placeholder: "Например: Марат Алиев", "aria-label": "Ник" });
       inp.value = myName();
       c.append(inp, el("div", { class: "c-row" }, el("button", { type: "button", class: "btn", text: "Сохранить ник", onclick: function () {
         var nm = inp.value.trim().replace(/\s+/g, " ");
