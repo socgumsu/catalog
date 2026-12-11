@@ -530,6 +530,9 @@
     try { if (user) { window.localStorage.setItem("sg:signed", "1"); document.documentElement.setAttribute("data-signed", "1"); } else { window.localStorage.removeItem("sg:signed"); document.documentElement.removeAttribute("data-signed"); } } catch (e) { }
     if (!user) { state.ready = true; return Promise.resolve(); }
     var uid = user.uid;
+    /* имя могли поправить в кабинете Firebase: подтягиваем свежий профиль, иначе в меню останется старое */
+    var refreshed = user.reload ? user.reload().catch(function () { }) : Promise.resolve();
+    return refreshed.then(function () {
     return Promise.all([
       cached("me:" + uid + ":role", TTL.pub, fresh, function () {
         return fb.f.getDoc(fdoc("admins/" + uid)).then(function (s) {
@@ -556,6 +559,7 @@
         fb.f.setDoc(fdoc("users/" + uid), { name: nm.slice(0, 100), updatedAt: fb.f.serverTimestamp() }, { merge: true })
           .then(function () { realNames[uid] = nm; putUA(uid); }, function () { });
       }
+    });
     });
   }
 
