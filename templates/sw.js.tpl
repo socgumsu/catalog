@@ -13,7 +13,12 @@ self.addEventListener("install", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("sg-static-") && k !== STATIC).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys()
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith("sg-static-") && k !== STATIC).map((k) => caches.delete(k))))
+    /* старый кабинет /account/ удалён: убираем его копию из офлайн-кэша */
+    .then(() => caches.open(RUNTIME))
+    .then((c) => c.delete(abs("account/")))
+    .then(() => self.clients.claim()));
 });
 
 async function trim(cache) {
@@ -76,7 +81,7 @@ async function warm(withImages) {
   const res = await fetch(abs("catalog.json"), { cache: "no-store" });
   await put(cache, abs("catalog.json"), res.clone());
   const cat = await res.json();
-  const pages = ["", "u/", "hot/", "settings/", "account/"].concat((cat.numbers || []).map((n) => "n/" + n.id + "/"), (cat.people || []).map((p) => "p/" + p.id + "/"));
+  const pages = ["", "u/", "hot/", "settings/"].concat((cat.numbers || []).map((n) => "n/" + n.id + "/"), (cat.people || []).map((p) => "p/" + p.id + "/"));
   const imgs = withImages ? (cat.numbers || []).map((n) => "img/" + n.id + "/card.webp") : [];
   const jobs = pages.map((u) => [u, true]).concat(imgs.map((u) => [u, false]));
   let done = 0, i = 0;

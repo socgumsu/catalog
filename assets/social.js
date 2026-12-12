@@ -3055,22 +3055,6 @@
     });
   }
 
-  /* ------------------------------------------------------------ кабинет
-     Старый адрес /account/ оставлен ради ссылок. Кабинет теперь один — /admin/:
-     правка каталога, заявки на страницы, фото, жалобы и сборка сайта. */
-  function initAccount() {
-    var box = document.getElementById("account");
-    if (!box) return;
-    function go() {
-      if (!state.ready) return;
-      if (!state.user) { location.replace(ROOT + "admin/"); return; }
-      location.replace(isStaff() ? ROOT + "admin/" : ownPageUrl());
-    }
-    views.push(go);
-    go();
-  }
-
-
   /* пересчёт счётчиков по всем видимым комментариям и сводок по всем оценкам (только администратор).
      Читает ВСЕ видимые комментарии и ВСЕ оценки сайта: это самое дорогое действие для бесплатного лимита, нажимать редко. */
   var RECOUNT_KEY = "sg:lastRecount";
@@ -6320,14 +6304,12 @@
   /* ------------------------------------------------------------ запуск */
   var slot = document.getElementById("auth-slot");
   load().then(function () {
-    initNumber(); initNumberEdit(); initPlaylistAdd(); initPerson(); initAccount(); initUserPage(); initPlPage(); initSettings(); initHot(); initAdd(); initAdmin();
+    initNumber(); initNumberEdit(); initPlaylistAdd(); initPerson(); initUserPage(); initPlPage(); initSettings(); initHot(); initAdd(); initAdmin();
     views.unshift(drawAuth);
     fb.a.onAuthStateChanged(fb.auth, function (user) { loadMe(user).then(refreshViews); });
   }, function (e) {
     console.error(e);
     if (slot) slot.textContent = "";
-    var acc = document.getElementById("account");
-    if (acc) acc.textContent = "Сервис входа сейчас недоступен. Попробуйте позже.";
     var cm = document.getElementById("comments");
     if (cm) cm.append(errorState("Сервис комментариев сейчас недоступен.", function () { location.reload(); }));
   });

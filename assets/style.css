@@ -226,7 +226,6 @@ span.tc{border-color:var(--line);color:var(--ash)}
 .msg-ok{color:#9ad99a}
 .btn-s{padding:5px 12px;font-size:var(--fs-15)}
 .btn[disabled]{opacity:.5;cursor:default}
-.account h2{margin:26px 0 10px}
 .acc-list{display:grid;gap:10px}
 @media (max-width:820px){.person-head{flex-direction:column}}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:min(92vw,520px);background:var(--coal-2);border:1px solid var(--ember);border-radius:var(--r);padding:12px 16px;z-index:50}
@@ -1803,24 +1802,7 @@ body.has-cookie-bar{padding-bottom:calc(var(--cookie-h, 100px) + 10px)}
 }
 @media (prefers-reduced-motion:reduce){.head-menu{animation:none}}
 
-/* Account: section cards */
-.page-account .account{width:100%;max-width:980px;margin:0 auto}
-.account-body{display:grid;gap:16px}
-.acc-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 2px}
-.acc-nav a{display:inline-flex;align-items:center;min-height:34px;padding:6px 12px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--coal);color:var(--ash);font-size:var(--fs-13);font-weight:600;line-height:1.2;text-decoration:none}
-.acc-nav a:hover,.acc-nav a:focus-visible{color:var(--ink);border-color:var(--ember)}
-.acc-block{display:grid;gap:14px;min-width:0;padding:clamp(16px,2.4vw,24px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--coal);scroll-margin-top:84px}
-.acc-block-h{display:flex;align-items:center;gap:10px;min-width:0;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,.07)}
-.acc-block-h h2{flex:1 1 auto;min-width:0;margin:0;color:var(--ink);font-size:var(--fs-20);line-height:1.25;overflow-wrap:anywhere}
-.acc-num{flex:none;color:var(--ember);font-family:var(--font-display);font-size:var(--fs-13);font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.04em}
-.acc-count{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;border-radius:var(--r-pill);background:var(--ember);color:var(--night);font-size:var(--fs-13);font-weight:700;font-variant-numeric:tabular-nums}
-.acc-count.is-zero{border:1px solid var(--line);background:transparent;color:var(--ash);font-weight:600}
-.acc-sub{max-width:68ch;margin:0;color:var(--ash);font-size:var(--fs-15)}
-.acc-note{max-width:68ch;margin:0;padding:10px 12px;border-left:2px solid var(--ember);border-radius:0 8px 8px 0;background:rgba(255,139,54,.07);color:var(--ash);font-size:var(--fs-13);line-height:1.5}
-.acc-empty{margin:0;padding:14px 16px;border:1px dashed var(--line);border-radius:var(--r);color:var(--ash);font-size:var(--fs-15)}
-.acc-empty a{color:var(--ember)}
-.acc-empty a:hover{color:var(--ink)}
-.acc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+/* Списки заявок в кабинете */
 .acc-rows{display:grid;margin:0;padding:0;list-style:none}
 .acc-item{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 18px;flex-wrap:wrap;padding:12px 0;border-top:1px solid rgba(255,255,255,.06)}
 .acc-item:first-child{padding-top:0;border-top:0}
@@ -1830,23 +1812,7 @@ body.has-cookie-bar{padding-bottom:calc(var(--cookie-h, 100px) + 10px)}
 .acc-item-t:hover,.acc-item-t:focus-visible{color:var(--ember-hi);text-decoration:underline}
 .acc-item-s{color:var(--ash);font-size:var(--fs-13);line-height:1.45;overflow-wrap:anywhere}
 .acc-item-acts{display:flex;align-items:center;flex:none;flex-wrap:wrap;gap:10px}
-.acc-block--role{border-color:rgba(255,139,54,.35)}
-.acc-block .avatar-edit{margin:0}
-.acc-block .my-pages{max-width:none}
-.acc-block .my-page{border-color:rgba(255,255,255,.07);background:var(--coal-2)}
-.acc-block .c-hint{max-width:68ch;margin:0}
-.acc-block .msg{margin:0}
-.acc-verify{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px}
-.acc-verify .c-hint{margin:0}
-.acc-verify .linkbtn{font-size:var(--fs-15)}
-.acc-block .my-page .c-hint{max-width:none}
 @media (max-width:560px){
-  .acc-nav{gap:6px;margin:0}
-  .acc-nav a{flex:0 0 auto;min-height:32px;padding:5px 10px;font-size:12px}
-  .acc-block{padding:16px 14px;scroll-margin-top:72px}
-  .acc-block-h{gap:8px;padding-bottom:10px}
-  .acc-block-h h2{font-size:var(--fs-17)}
-  .acc-num{font-size:12px}
   .acc-item-acts{width:100%}
 }
 
