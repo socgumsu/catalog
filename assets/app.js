@@ -271,7 +271,7 @@ function initCatalog() {
     var srConcertsN = document.getElementById("sr-concerts-n");
     var srEmpty = document.getElementById("sr-empty");
     var rootPath = document.documentElement.dataset.root || "";
-    function fillResults(list, group, count, items, href, title, meta) {
+    function fillResults(list, group, count, items, href, title, meta, image) {
       group.hidden = !items.length;
       count.textContent = items.length ? String(items.length) : "";
       while (list.firstChild) list.removeChild(list.firstChild);
@@ -280,9 +280,20 @@ function initCatalog() {
         var a = document.createElement("a");
         a.className = "sr-card";
         a.href = href(it);
+        var src = image && image(it);
+        if (src) {
+          var art = document.createElement("span"); art.className = "sr-art";
+          var im = document.createElement("img");
+          im.src = src; im.alt = ""; im.width = 56; im.height = 56;
+          im.loading = list.children.length < 8 ? "eager" : "lazy"; im.decoding = "async"; im.referrerPolicy = "no-referrer";
+          im.addEventListener("error", function () { art.remove(); });
+          art.appendChild(im); a.appendChild(art);
+        }
+        var body = document.createElement("span"); body.className = "sr-body";
         var t = document.createElement("span"); t.className = "sr-name"; t.textContent = title(it);
         var m = document.createElement("span"); m.className = "sr-meta"; m.textContent = meta(it);
-        a.append(t, m);
+        body.append(t, m);
+        a.append(body);
         li.appendChild(a);
         list.appendChild(li);
       });
@@ -440,7 +451,8 @@ function initCatalog() {
         fillResults(srConcertsList, srConcerts, srConcertsN, concertHits,
           function (c) { return rootPath + "concerts/#" + c.s; },
           function (c) { return c.n || ""; },
-          concertMeta);
+          concertMeta,
+          function (c) { return c.i || ""; });
         /* в своём режиме число уже стоит в строке «Людей: …»/«Концертов: …» — не повторяем в заголовке */
         if (state.scope === "people") srPeopleN.textContent = "";
         if (state.scope === "concerts") srConcertsN.textContent = "";
@@ -545,7 +557,8 @@ function initCatalog() {
       var box = document.getElementById("sugg"), KEY = "sg:recent", MONTH = 30 * 86400e3, MAXR = 8, MAXS = 10;
       if (!box) return;
       var people = peopleData;
-      var items = [], seen = {};
+      var items = [], seen = {}, concertCovers = {};
+      concertsData.forEach(function (c) { if (c.s) concertCovers[c.s] = c.i || ""; });
       function add(kind, label, extra) {
         var k = kind + "|" + nrm2(label) + "|" + nrm2((extra && extra.sub) || "");
         if (!label || seen[k]) return; seen[k] = 1;
@@ -568,7 +581,7 @@ function initCatalog() {
       if (selConcert) Array.prototype.forEach.call(selConcert.options, function (o) {
         if (!o.value) return;
         var n = +o.dataset.n || 0;
-        add("Концерт", o.dataset.label || o.textContent.trim(), { concert: o.value, n: n, hay: o.dataset.topic || "",
+        add("Концерт", o.dataset.label || o.textContent.trim(), { concert: o.value, n: n, cover: concertCovers[o.value] || "", hay: o.dataset.topic || "",
           sub: (o.dataset.topic ? o.dataset.topic + ", " : "") + (n ? n + " " + ruPlural(n, "номер", "номера", "номеров") : "номеров пока нет") });
       });
       var KIND_RANK = { "Направление": 0, "Номер": 1, "Человек": 2, "Коллектив": 3, "Концерт": 4 };
@@ -641,14 +654,26 @@ function initCatalog() {
           else if (state.scope === "numbers") pool = items.filter(function (it) { return it.kind === "Номер"; });
           else if (state.scope === "concerts") pool = items.filter(function (it) { return it.kind === "Концерт"; });
           var scored = [];
-          pool.forEach(function (it) { var s = score(it, words); if (s >= 0) scored.push([s, KIND_RANK[it.kind], it]); });
-          scored.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1] || (b[2].n > 0) - (a[2].n > 0) || a[2].label.localeCompare(b[2].label, "ru"); });
+          /* Название концерта важнее всего, что с ним связано: при запросе от трёх букв
+             концерты идут первыми, а номера и направления этого концерта — следом. */
+          var concertFirst = v.length >= 3;
+          pool.forEach(function (it) {
+            var s = score(it, words);
+            if (s >= 0) scored.push([it.kind === "Концерт" && concertFirst ? 0 : 1, s, KIND_RANK[it.kind], it]);
+          });
+          scored.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (b[3].n > 0) - (a[3].n > 0) || a[3].label.localeCompare(b[3].label, "ru"); });
           var used = {};
-          list = scored.filter(function (x) { var k = x[2].kind; used[k] = (used[k] || 0) + 1; return used[k] <= KIND_CAP[k]; }).slice(0, MAXS).map(function (x) { return x[2]; });
+          list = scored.filter(function (x) { var k = x[3].kind; used[k] = (used[k] || 0) + 1; return used[k] <= KIND_CAP[k]; }).slice(0, MAXS).map(function (x) { return x[3]; });
           if (!list.length) { close(); return; }
         }
         list.forEach(function (it, i) {
           var n = el("div", "sg-item"); n.id = "sg-" + i; n.setAttribute("role", "option"); n.setAttribute("aria-selected", "false");
+          if (it.cover) {
+            var im = el("img", "sg-avatar"); im.src = it.cover; im.alt = "";
+            im.loading = "eager"; im.decoding = "async"; im.referrerPolicy = "no-referrer";
+            im.addEventListener("error", function () { im.remove(); n.classList.remove("has-avatar"); });
+            n.classList.add("has-avatar"); n.appendChild(im);
+          }
           n.append(el("span", "sg-kind", it.kind), el("span", "sg-text", it.label), it.sub ? el("span", "sg-sub", it.sub) : document.createTextNode(""));
           n.addEventListener("mousedown", function (e) { e.preventDefault(); pick(it); });
           box.append(n);

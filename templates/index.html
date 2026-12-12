@@ -66,7 +66,7 @@
     </div>
     {% set pj = [] %}{% for p in people %}{% set proles = [] %}{% for e in p.numbers %}{% for role in e.roles %}{% if role not in proles %}{% set _ = proles.append(role) %}{% endif %}{% endfor %}{% endfor %}{% set _ = pj.append({"n": p.name, "s": p.slug, "r": proles, "c": p.numbers|length}) %}{% endfor %}
     <script type="application/json" id="people-json">{{ pj|tojson }}</script>
-    {% set cj = [] %}{% for c in concerts %}{% set _ = cj.append({"n": c.name, "s": c.slug, "t": c.topic or "", "y": c.season or "", "c": c.numbers|length}) %}{% endfor %}
+    {% set cj = [] %}{% for c in concerts %}{% set cimg = c.cover_url or (root + "img/" + c.numbers[0].id + "/card.webp" if c.numbers else "") %}{% set _ = cj.append({"n": c.name, "s": c.slug, "t": c.topic or "", "y": c.season or "", "c": c.numbers|length, "i": cimg}) %}{% endfor %}
     <script type="application/json" id="concerts-json">{{ cj|tojson }}</script>
   </div>
   <details class="filter-group" id="filter-group">
