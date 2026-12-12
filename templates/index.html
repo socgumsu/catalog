@@ -51,14 +51,23 @@
 {% endif %}
 
 <section class="filters" aria-label="Поиск и фильтры">
+  <div class="search-scope" role="group" aria-label="Что ищем">
+    <span class="scope-l">Ищем:</span>
+    <button type="button" class="chip scope-chip" data-scope="all" aria-pressed="true">Всё</button>
+    <button type="button" class="chip scope-chip" data-scope="people" aria-pressed="false">Люди</button>
+    <button type="button" class="chip scope-chip" data-scope="numbers" aria-pressed="false">Номера</button>
+    <button type="button" class="chip scope-chip" data-scope="concerts" aria-pressed="false">Концерты</button>
+  </div>
   <div class="filter-row">
     <div class="search-wrap">
       <input type="search" id="q" class="search" placeholder="Название, коллектив, участник, постановщик, замыкающий" autocomplete="off" aria-label="Поиск по названию, коллективу, участнику, постановщику или замыкающему" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
       <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
       <div id="sugg" class="sugg" role="listbox" aria-label="Подсказки" hidden></div>
     </div>
-    {% set pj = [] %}{% for p in people %}{% set _ = pj.append({"n": p.name, "s": p.slug}) %}{% endfor %}
+    {% set pj = [] %}{% for p in people %}{% set proles = [] %}{% for e in p.numbers %}{% for role in e.roles %}{% if role not in proles %}{% set _ = proles.append(role) %}{% endif %}{% endfor %}{% endfor %}{% set _ = pj.append({"n": p.name, "s": p.slug, "r": proles, "c": p.numbers|length}) %}{% endfor %}
     <script type="application/json" id="people-json">{{ pj|tojson }}</script>
+    {% set cj = [] %}{% for c in concerts %}{% set _ = cj.append({"n": c.name, "s": c.slug, "t": c.topic or "", "y": c.season or "", "c": c.numbers|length}) %}{% endfor %}
+    <script type="application/json" id="concerts-json">{{ cj|tojson }}</script>
   </div>
   <details class="filter-group" id="filter-group">
     <summary><span>Фильтры</span> <span class="filter-n" id="filter-n" hidden></span></summary>
@@ -117,6 +126,18 @@
   <p class="count-row"><span class="count" id="count" aria-live="polite">Номеров: {{ numbers|length }}</span>
     <button type="button" class="linkbtn" data-reset hidden>Сбросить фильтры</button></p>
 </section>
+
+<div class="search-res" id="sr" hidden>
+  <section class="sr-group" id="sr-people" aria-labelledby="sr-people-h" hidden>
+    <h2 class="sr-h" id="sr-people-h">Люди <span class="sr-n" id="sr-people-n"></span></h2>
+    <ul class="sr-list" id="sr-people-list"></ul>
+  </section>
+  <section class="sr-group" id="sr-concerts" aria-labelledby="sr-concerts-h" hidden>
+    <h2 class="sr-h" id="sr-concerts-h">Концерты <span class="sr-n" id="sr-concerts-n"></span></h2>
+    <ul class="sr-list" id="sr-concerts-list"></ul>
+  </section>
+  <p class="sr-empty" id="sr-empty" hidden></p>
+</div>
 
 {% for c in concerts %}
 <aside class="concert-panel" data-concert="{{ c.slug }}" hidden>

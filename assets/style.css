@@ -109,6 +109,10 @@ html{scroll-padding-top:72px}
 .chip{background:transparent;border:1px solid var(--line);border-radius:var(--r);padding:7px 13px;font-size:var(--fs-17);color:var(--ink);transition:background-color .15s,border-color .15s}
 .chip:hover{border-color:var(--ember)}
 .chip[aria-pressed="true"]{background:var(--ember);border-color:var(--ember);color:var(--night);font-weight:600}
+/* что ищем: всё, люди, номера, концерты */
+.search-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.scope-l{color:var(--ash);font-size:var(--fs-15);margin-right:2px}
+.scope-chip{padding:6px 12px;font-size:var(--fs-15)}
 .count{color:var(--ash);font-size:var(--fs-17)}
 .count-row{display:flex;gap:18px;align-items:baseline;flex-wrap:wrap;min-height:1.6em}
 .linkbtn{background:none;border:0;padding:0;color:var(--ember);font-size:var(--fs-17);text-decoration:underline;text-underline-offset:.2em}
@@ -127,6 +131,23 @@ html{scroll-padding-top:72px}
 .card-sub{color:var(--ash);font-size:var(--fs-15);margin-top:2px}
 .card-role{color:var(--ember);font-size:var(--fs-15);margin-top:2px}
 .empty{padding:40px 0;display:grid;gap:16px;justify-items:start}
+
+/* результаты поиска по людям и концертам */
+.search-res{display:grid;gap:22px;margin:0 0 30px}
+.search-res[hidden]{display:none}
+.sr-group{display:grid;gap:10px}
+.sr-group[hidden]{display:none}
+.sr-h{display:flex;align-items:baseline;gap:8px;margin:0;font-size:var(--fs-20);font-weight:600}
+.sr-n{color:var(--ash);font-size:var(--fs-15);font-weight:400}
+.sr-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.sr-list>li{display:flex;min-width:0}
+.sr-card{display:grid;gap:3px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--coal);text-decoration:none;color:var(--ink);min-width:0;flex:1;transition:border-color .15s,background-color .15s}
+.sr-card:hover{border-color:var(--ember);background:var(--coal-2)}
+.sr-name{font-weight:600;font-size:var(--fs-17);overflow-wrap:anywhere}
+.sr-meta{color:var(--ash);font-size:var(--fs-15);overflow-wrap:anywhere}
+.sr-empty{margin:0;padding:2px 0 4px;color:var(--ash);font-size:var(--fs-17)}
+.sr-empty[hidden]{display:none}
+@media (max-width:560px){.scope-l{display:none}.scope-chip{padding:6px 10px}.sr-list{grid-template-columns:1fr}}
 
 /* СЃС‚СЂР°РЅРёС†Р° РЅРѕРјРµСЂР° */
 .back{margin:18px 0 22px;font-size:var(--fs-17)}
