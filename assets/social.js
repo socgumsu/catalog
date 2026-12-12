@@ -5242,6 +5242,29 @@
       if (A.tab === "concerts") return [it.date, it.topic].filter(Boolean).join(" · ");
       return it.link || "";
     }
+    /* Публичные страницы: номер и человек. У концертов отдельной страницы нет. */
+    function pageHref(kind, id) {
+      var tab = tabOfKind(kind);
+      id = String(id || "");
+      if (!id || id === "new") return "";
+      if (tab === "numbers") return ROOT + "n/" + encodeURIComponent(id) + "/";
+      if (tab === "people") return ROOT + "p/" + encodeURIComponent(id) + "/";
+      return "";
+    }
+    function pageTitle(kind, item, fields) {
+      var t = item ? (item.title || item.name || "") : "";
+      if (!t && fields) t = fields.title || fields.name || "";
+      if (tabOfKind(kind) === "numbers") {
+        var c = (item && item.collective) || (fields && fields.collective) || "";
+        if (c) t = (t || "Без названия") + " — " + c;
+      }
+      return t;
+    }
+    function pageLink(kind, id, text, cls) {
+      var href = pageHref(kind, id);
+      if (!href) return el("span", { class: cls || "", text: text });
+      return el("a", { class: (cls ? cls + " " : "") + "adm-page-link", href: href, target: "_blank", rel: "noopener", text: text });
+    }
     function kindLabel(k) {
       if (k === "number") return "Номер";
       if (k === "number-extra") return "Ссылки номера";
@@ -5333,15 +5356,25 @@
         fb.f.getDocs(fcol("claims")),
         fb.f.getDocs(fb.f.query(fcol("appeals"), fb.f.where("status", "==", "pending"))).catch(function () { return null; })
       ]).then(function (r) {
-        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = [];
+        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = []; A.claimByUid = {};
         r[0].forEach(function (d) {
           var x = d.data(); x.id = d.id;
           (x.status === "pending" ? A.claimsPending : A.claimsApproved).push(x);
+          if (x.status === "approved" && x.uid) A.claimByUid[x.uid] = d.id;
         });
         if (r[1]) r[1].forEach(function (d) { var x = d.data(); x.id = d.id; A.claimsAppeals.push(x); });
         function byName(a, b) { return claimName(a.id).localeCompare(claimName(b.id), "ru"); }
         A.claimsPending.sort(byName); A.claimsApproved.sort(byName); A.claimsAppeals.sort(byName);
       }, function (e) { A.claimsErr = true; console.error(e); });
+    }
+    /* Карта uid → подтверждённая страница для ссылок с фото. Сами заявки читает только админ,
+       поэтому фото-модератору с правом заявок достаточно одного getDocs(claims): правила пускают читать всем. */
+    function loadClaimsMap() {
+      return fb.f.getDocs(fcol("claims")).then(function (sn) {
+        var map = {};
+        sn.forEach(function (d) { var x = d.data(); if (x.status === "approved" && x.uid) map[x.uid] = d.id; });
+        A.claimByUid = map;
+      }, function () { A.claimByUid = A.claimByUid || {}; });
     }
     function claimName(pid) {
       var arr = (A.data && A.data.people) || [];
@@ -5355,6 +5388,7 @@
       var jobs = [];
       if (state.admin || can("build")) jobs.push(loadMeta());
       if (state.admin) jobs.push(loadEditors(), loadClaims());
+      else if (can("submissions")) jobs.push(loadClaimsMap());
       if (can("catalog")) jobs.push(loadQueue());
       if (can("submissions")) jobs.push(loadSubs());
       if (can("reports")) jobs.push(loadReports());
@@ -5439,9 +5473,16 @@
         if (u.status !== "approved") acts.append(el("button", { type: "button", class: "btn btn-s", text: "Одобрить", onclick: function () { approveUserAvatar(u); } }));
         if (u.status !== "rejected") acts.append(el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отклонить", onclick: function () { rejectUserAvatar(u); } }));
         acts.append(el("button", { type: "button", class: "linkbtn", text: "Убрать", onclick: function () { if (confirm("Убрать фото совсем?")) removeUserAvatar(u.uid); } }));
+        var img = (u.avatar || (u.status === "pending" && u.avatarBig))
+          ? el("img", { class: "adm-ava-img", src: u.status === "pending" ? (u.avatarBig || u.avatar) : u.avatar, alt: "" })
+          : el("span", { class: "adm-ava-img adm-ava-none", text: "—" });
+        var nm = el("span", { class: "adm-ava-nm", text: u.name || u.nick || u.uid });
+        var pid = A.claimByUid && A.claimByUid[u.uid];
+        var who = pid
+          ? el("a", { class: "adm-ava-who", href: ROOT + "p/" + encodeURIComponent(pid) + "/", target: "_blank", rel: "noopener", title: "Открыть подтверждённую страницу" }, img, nm)
+          : el("span", { class: "adm-ava-who" }, img, nm);
         wrap.append(el("div", { class: "adm-ava adm-ava-" + u.status },
-          (u.avatar || (u.status === "pending" && u.avatarBig)) ? el("img", { class: "adm-ava-img", src: u.status === "pending" ? (u.avatarBig || u.avatar) : u.avatar, alt: "" }) : el("span", { class: "adm-ava-img adm-ava-none", text: "—" }),
-          el("span", { class: "adm-ava-nm", text: u.name || u.nick || u.uid }),
+          who,
           el("span", { class: "c-hint", text: u.status === "pending" ? "ждёт проверки" : u.status === "rejected" ? "отклонено" + (u.rejects ? " · всего " + u.rejects : "") : "одобрено" }),
           acts));
       });
@@ -5733,7 +5774,7 @@
       var all = items();
       var list = all.filter(function (it) {
         if (!q) return true;
-        return norm([titleOf(it), subOf(it), it.id].join(" ")).indexOf(q) >= 0;
+        return norm([titleOf(it), it.collective || "", subOf(it), it.id].join(" ")).indexOf(q) >= 0;
       });
       var wrap = el("div", { class: "adm-list-wrap" });
       if (q) {
@@ -5757,11 +5798,24 @@
       }
       var ul = el("ul", { class: "adm-list" });
       list.slice(0, 400).forEach(function (it) {
-        var btn = el("button", { type: "button", class: "adm-item", onclick: function () { A.cur = it; draw(); } },
-          el("span", { class: "adm-item-t", text: titleOf(it) || "Без названия" }),
+        var base = titleOf(it) || "Без названия";
+        var label = A.tab === "numbers" && it.collective ? base + " — " + it.collective : base;
+        var kind = A.tab === "numbers" ? "number" : A.tab === "people" ? "person" : "concert";
+        var href = pageHref(kind, it.id);
+        var card = [el("span", { class: "adm-item-t", text: label || "Без названия" }),
           subOf(it) ? el("span", { class: "adm-item-s", text: subOf(it) }) : null,
-          el("span", { class: "adm-item-id", text: it.id }));
-        ul.append(el("li", null, btn));
+          A.tab === "concerts" ? el("span", { class: "adm-item-id", text: it.id }) : null];
+        var li = el("li", { class: "adm-list-li" });
+        if (href) {
+          var link = el("a", { class: "adm-item", href: href, target: "_blank", rel: "noopener", "aria-label": "Открыть страницу: " + (label || "Без названия") });
+          card.forEach(function (c) { if (c) link.append(c); });
+          li.append(link, el("button", { type: "button", class: "btn btn-s btn-ghost adm-item-edit", text: "Править", onclick: function () { A.cur = it; draw(); } }));
+        } else {
+          var btn = el("button", { type: "button", class: "adm-item", onclick: function () { A.cur = it; draw(); } });
+          card.forEach(function (c) { if (c) btn.append(c); });
+          li.append(btn);
+        }
+        ul.append(li);
       });
       wrap.append(ul);
       return wrap;
@@ -5810,7 +5864,7 @@
       var ul = el("ul", { class: "adm-queue-list" });
       active.forEach(function (q) {
         var item = adminItem(q.kind, q.targetId);
-        var named = item ? (item.title || item.name || "") : "";
+        var named = pageTitle(q.kind, item, q.fields);
         var nf = q.fields ? Object.keys(q.fields).length : 0;
         var right = el("span", { class: "adm-queue-r" },
           statusChip(q.status),
@@ -5826,8 +5880,7 @@
         if (item) Object.keys(q.fields || {}).forEach(function (k) { before[k] = item[k]; });
         ul.append(el("li", { class: "adm-queue-item" },
           el("div", { class: "adm-q-head" },
-            el("span", { class: "adm-queue-t", text: kindLabel(q.kind) + (named ? ": " + named : "") }),
-            el("span", { class: "c-hint adm-q-id", text: q.targetId || "" })),
+            el("span", { class: "adm-queue-t" }, kindLabel(q.kind), named ? ": " : null, named ? pageLink(q.kind, q.targetId, named) : null)),
           diffBlock(q.kind, before, q.fields),
           el("div", { class: "adm-q-foot" },
             el("span", { class: "c-hint", text: nf + " пол." + (q.error ? " · ошибка: " + q.error : "") })),
@@ -5852,7 +5905,7 @@
       var ul = el("ul", { class: "adm-queue-list" });
       done.forEach(function (q) {
         var item = adminItem(q.kind, q.targetId);
-        var named = item ? (item.title || item.name || "") : "";
+        var named = pageTitle(q.kind, item, q.fields);
         var prev = q.prev || {}, keys = Object.keys(prev);
         var after = {};
         if (item) keys.forEach(function (k) { after[k] = item[k]; });
@@ -5880,8 +5933,7 @@
         }
         ul.append(el("li", { class: "adm-queue-item" },
           el("div", { class: "adm-q-head" },
-            el("span", { class: "adm-queue-t", text: kindLabel(q.kind) + (named ? ": " + named : "") }),
-            el("span", { class: "c-hint adm-q-id", text: q.targetId || "" })),
+            el("span", { class: "adm-queue-t" }, kindLabel(q.kind), named ? ": " : null, named ? pageLink(q.kind, q.targetId, named) : null)),
           diffBlock(q.kind, Object.keys(after).length ? after : null, prev),
           el("div", { class: "adm-q-foot" }, el("span", { class: "c-hint", text: "сейчас → было" })),
           right));
@@ -5924,12 +5976,13 @@
           right.append(statusChip(s.status));
         }
         right.append(el("span", { class: "c-hint", text: fmtStamp(s.createdAt) }));
-        var title = s.number || s.targetId || "";
+        var item = adminItem(s.kind, s.targetId);
+        var title = pageTitle(s.kind, item, flds) || s.number || s.targetId || "";
         if (!title || title === "new") {
-          title = flds.title || flds.name || flds.direction || "заявка";
+          title = s.number || flds.title || flds.name || flds.direction || "заявка";
         }
         ul.append(el("li", { class: "adm-queue-item", "data-s": norm([kindLabel(s.kind), title, s.concert, s.authorName, s.authorEmail, det].filter(Boolean).join(" ")) },
-          el("div", { class: "adm-q-head" }, el("span", { class: "adm-queue-t", text: kindLabel(s.kind) + ": " + title })),
+          el("div", { class: "adm-q-head" }, el("span", { class: "adm-queue-t" }, kindLabel(s.kind), ": ", pageLink(s.kind, s.targetId, title))),
           el("span", { class: "c-hint", text: [s.concert, s.authorName, s.authorEmail].filter(Boolean).join(" · ") + (keys.length ? " · " + keys.length + " пол." : "") }),
           det ? el("span", { class: "c-hint adm-sub-det", text: det }) : null,
           right));

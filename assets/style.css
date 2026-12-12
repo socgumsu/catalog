@@ -934,7 +934,13 @@ h1,h2{text-wrap:balance}
 .adm-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:0 0 10px}
 .adm-count{color:var(--ash);font-size:var(--fs-15)}
 .adm-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
-.adm-item{display:grid;grid-template-columns:1fr auto;gap:2px 14px;width:100%;text-align:left;padding:11px 13px;min-height:56px;border:1px solid var(--line);border-radius:var(--r);background:var(--night);color:var(--ink);font:inherit;cursor:pointer}
+.adm-list-li{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:stretch}
+.adm-item{display:grid;grid-template-columns:1fr auto;gap:2px 14px;width:100%;text-align:left;padding:11px 13px;min-height:56px;border:1px solid var(--line);border-radius:var(--r);background:var(--night);color:var(--ink);font:inherit;cursor:pointer;text-decoration:none}
+.adm-item-edit{white-space:nowrap;align-self:center}
+.adm-ava-who{display:flex;align-items:center;gap:12px;min-width:0;color:inherit;text-decoration:none}
+a.adm-ava-who:hover .adm-ava-nm{text-decoration:underline}
+.adm-page-link{color:inherit;text-decoration:none}
+.adm-page-link:hover{color:var(--ember-hi);text-decoration:underline}
 .adm-item:hover,.adm-item:focus-visible{border-color:var(--ember)}
 .adm-item-t{font-weight:600;line-height:1.25}
 .adm-item-s,.adm-item-id{color:var(--ash);font-size:var(--fs-13);line-height:1.3}
@@ -965,6 +971,8 @@ textarea.adm-in{min-height:72px;resize:vertical}
 .adm-subs-list .adm-queue-r{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:flex-end}
 .adm-sub-sep{margin:8px 0 0;padding:10px 0 0;border-top:1px solid var(--line);list-style:none;color:var(--ash);font-size:var(--fs-13);font-weight:600}
 @media (max-width:760px){
+  .adm-list-li{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .adm-item-edit{justify-self:end}
   .adm-queue-item{grid-template-columns:1fr}
   .adm-queue-r{grid-column:1;grid-row:auto;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:flex-start;margin-top:6px}
   .adm-subs-list .adm-queue-r{grid-row:auto;justify-content:flex-start}
