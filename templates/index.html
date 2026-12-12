@@ -8,7 +8,8 @@
 (function () {
   try {
     var h = JSON.parse(localStorage.getItem("sg:hero") || "null");
-    if (!h || !h.id) return;
+    var ids = {{ hero_covers|tojson }};
+    if (!h || !h.id || ids.indexOf(h.id) === -1) return;
     var img = document.getElementById("hero-bg");
     if (!img) return;
     img.src = "{{ root }}" + "img/" + h.id + "/cover.webp";

@@ -35,6 +35,8 @@
     return t.length > w.length && lev(w, t.slice(0, w.length), k) <= k;
   }
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var HERO_FADE = 2500;            // мс: плавная смена фото на главной
+  var HERO_EVERY = 10 * 60 * 1000; // мс: как часто меняется кадр
 
   /* ------------------------------------------------------------ главная: фильтры */
   var grid = document.getElementById("grid");
@@ -43,8 +45,8 @@
   var fold = document.getElementById("performers");
   if (fold && window.matchMedia && window.matchMedia("(max-width:820px)").matches) fold.removeAttribute("open");
 
-  var HERO_FADE = 2500; // мс: плавная смена фото на главной
-  /* Новый кадр проявляется поверх старого: без белой вспышки и рывка. */
+  /* Новый кадр проявляется поверх старого: без белой вспышки и рывка.
+     Лёгкое приближение делает смену мягче и не даёт картинке «дёрнуться». */
   function fadeHero(img, src, id) {
     if (reduceMotion) { img.src = src; img.setAttribute("data-hero", id); return; }
     var next = document.createElement("img");
@@ -53,10 +55,11 @@
     next.decoding = "async";
     next.src = src;
     next.style.opacity = "0";
-    next.style.transition = "opacity " + HERO_FADE + "ms ease";
+    next.style.transform = "scale(1.035)";
+    next.style.transition = "opacity " + HERO_FADE + "ms ease, transform " + HERO_FADE + "ms ease";
     img.parentNode.insertBefore(next, img.nextSibling);
     void next.offsetWidth;
-    requestAnimationFrame(function () { next.style.opacity = "1"; });
+    requestAnimationFrame(function () { next.style.opacity = "1"; next.style.transform = "scale(1)"; });
     setTimeout(function () {
       img.src = src;
       img.setAttribute("data-hero", id);
@@ -70,28 +73,100 @@
   try { ids = JSON.parse(data.textContent || "[]"); } catch (e) { return; }
   if (!ids || !ids.length) return;
   var KEY = "sg:hero", root = document.documentElement.dataset.root || "";
-  var cur = null, pick = null;
+  var current = img.getAttribute("data-hero") || "";
+  var lastT = 0, timer = 0, warm = null, rotating = false;
+  function srcOf(id) { return root + "img/" + id + "/cover.webp"; }
+  function save(id) {
+    try { localStorage.setItem(KEY, JSON.stringify({ id: id, t: Date.now() })); } catch (e) { }
+  }
+  function pickDifferent(except) {
+    var pool = ids.filter(function (x) { return x !== except; });
+    if (!pool.length) return "";
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  var cur = null;
   try { cur = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { cur = null; }
-  /* Кадр выбирается один раз и остаётся: повторно анимацию не проигрываем. */
-  if (cur && cur.id && ids.indexOf(cur.id) !== -1) pick = cur.id;
-  var stored = !!pick;
-  if (!pick) {
-    var pool = ids.filter(function (x) { return x !== img.getAttribute("data-hero"); });
-    if (!pool.length) pool = ids;
-    pick = pool[Math.floor(Math.random() * pool.length)];
-    try { localStorage.setItem(KEY, JSON.stringify({ id: pick })); } catch (e) { }
+  if (cur && cur.id && ids.indexOf(cur.id) !== -1) {
+    /* Уже выбранный кадр показываем сразу — без повторной анимации при загрузке. */
+    current = cur.id;
+    lastT = (typeof cur.t === "number" && cur.t > 0) ? cur.t : Date.now();
+    if (current !== img.getAttribute("data-hero")) {
+      img.src = srcOf(current);
+      img.setAttribute("data-hero", current);
+    }
+    if (typeof cur.t !== "number" || !cur.t) save(current);
+  } else {
+    /* Первый заход: выбираем другой кадр и показываем его с анимацией. */
+    current = img.getAttribute("data-hero") || ids[0];
+    lastT = Date.now();
+    var first = pickDifferent(current);
+    if (first) {
+      current = first;
+      save(first);
+      var pre = new Image();
+      pre.onload = function () { fadeHero(img, srcOf(first), first); };
+      pre.onerror = function () {
+        current = img.getAttribute("data-hero") || ids[0];
+        save(current);
+        startTimer();
+      };
+      pre.src = srcOf(first);
+    } else {
+      save(current);
+    }
   }
-  if (!pick || pick === img.getAttribute("data-hero")) return;
-  var src = root + "img/" + pick + "/cover.webp";
-  if (stored) {
-    /* Уже выбранный раньше кадр показываем сразу — без повторной анимации. */
-    img.src = src;
-    img.setAttribute("data-hero", pick);
-    return;
+  /* Следующий кадр греем заранее: смена возьмёт его из кэша, без ожидания загрузки. */
+  function warmNext() {
+    if (ids.length < 2) return;
+    var id = pickDifferent(current);
+    if (!id) return;
+    var im = new Image();
+    im.onload = function () { if (im.naturalWidth) warm = { id: id, img: im }; };
+    im.onerror = function () { warm = null; };
+    im.src = srcOf(id);
   }
-  var pre = new Image();
-  pre.onload = function () { fadeHero(img, src, pick); };
-  pre.src = src;
+  function startTimer() {
+    clearTimeout(timer);
+    if (ids.length < 2) return;
+    var left = HERO_EVERY - (Date.now() - lastT);
+    if (left > HERO_EVERY) left = HERO_EVERY; // если часы перевели назад
+    if (left < 700) left = 700;
+    timer = setTimeout(tick, left);
+  }
+  function tick() {
+    if (rotating) { timer = setTimeout(tick, 1000); return; }
+    if (document.hidden) { timer = setTimeout(tick, 5000); return; }
+    rotate();
+  }
+  function rotate() {
+    if (rotating) return;
+    rotating = true;
+    var id = (warm && warm.id && warm.id !== current) ? warm.id : pickDifferent(current);
+    if (!id) { rotating = false; startTimer(); return; }
+    var im = (warm && warm.id === id) ? warm.img : new Image();
+    function finish(ok) {
+      rotating = false;
+      warm = null;
+      if (!ok) { startTimer(); return; }
+      fadeHero(img, srcOf(id), id);
+      current = id;
+      lastT = Date.now();
+      save(id);
+      setTimeout(warmNext, 300);
+      startTimer();
+    }
+    if (im.complete && im.naturalWidth) { finish(true); return; }
+    im.onload = function () { finish(true); };
+    im.onerror = function () { finish(false); };
+    if (!im.src) im.src = srcOf(id);
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden || rotating) return;
+    if (Date.now() - lastT >= HERO_EVERY) { clearTimeout(timer); timer = setTimeout(rotate, 600); }
+    else startTimer();
+  });
+  setTimeout(warmNext, 1200);
+  startTimer();
 }
 
 function initCatalog() {
