@@ -1487,7 +1487,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
     today = dt.date.today().isoformat()
     fbc = cfg.get("firebase") or {}
     firebase = {k: fbc[k] for k in ("apiKey", "authDomain", "projectId", "appId") if fbc.get(k)} if fbc.get("apiKey") and fbc.get("projectId") else None
-    asset_v = hashlib.sha1(b"".join((ROOT / "assets" / f).read_bytes() for f in ("style.css", "app.js", "lightbox.js", "social.js", "graph.js", "dir-icons.svg", "player.js", "legal.js", "slow.js"))).hexdigest()[:8]
+    asset_v = hashlib.sha1(b"".join((ROOT / "assets" / f).read_bytes() for f in ("style.css", "app.js", "lightbox.js", "social.js", "social-admin.js", "social-editor.js", "social-add.js", "social-suggest.js", "graph.js", "dir-icons.svg", "player.js", "legal.js", "slow.js"))).hexdigest()[:8]
     stat = {
         "numbers": f"{len(numbers)} {ru_plural(len(numbers), 'номер', 'номера', 'номеров')}",
         "concerts": f"{len(concerts)} {ru_plural(len(concerts), 'концерт', 'концерта', 'концертов')}",

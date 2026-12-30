@@ -12,8 +12,12 @@
 Скрипт идемпотентный: повторный запуск ничего не ломает и не перезаписывает
 существующие сводки.
 """
+import base64
 import hashlib
+import io
+from PIL import Image
 import json
+from urllib.parse import urlencode, quote
 import os
 import sys
 from pathlib import Path
@@ -29,15 +33,15 @@ BASE = f"{ae.FS}/projects/{PROJECT}/databases/(default)/documents"
 
 
 def list_docs(token, coll, page=300):
-    """Все документы коллекции (с постраничной догрузкой)."""
-    out = []
-    url = f"{BASE}/{coll}?pageSize={page}"
-    while url:
-        data = ae.api(url, token)
-        out.extend(data.get("documents", []))
-        token_next = data.get("nextPageToken")
-        url = f"{BASE}/{coll}?pageSize={page}&pageToken={token_next}" if token_next else None
-    return out
+    """Только используемые поля. Держим в памяти одну страницу."""
+    masks = {"users": ["avatar", "avatarStatus", "name", "nick", "links"], "rateAgg": ["n"]}
+    params = {"pageSize": page, "mask.fieldPaths": masks[coll]}
+    while True:
+        data = ae.api(f"{BASE}/{coll}?" + urlencode(params, doseq=True), token)
+        yield from data.get("documents", [])
+        if not data.get("nextPageToken"):
+            break
+        params["pageToken"] = data["nextPageToken"]
 
 
 def doc_id(doc):
@@ -80,6 +84,35 @@ def public_user(f):
     }
 
 
+def thumbnail(value, site):
+    """Не публикуем исходники и внешние URL. В JSON остаётся имя файла."""
+    if not value.startswith("data:image/") or ";base64," not in value or len(value) > 40000:
+        return ""
+    try:
+        raw = base64.b64decode(value.split(",", 1)[1], validate=True)
+        with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as img:
+            if max(img.size) > 512:
+                return ""
+            suffix = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[img.format]
+            img.verify()
+    except (ValueError, SyntaxError, OSError, Image.DecompressionBombError):
+        return ""
+    key = hashlib.sha256(raw).hexdigest() + "." + suffix
+    folder = site / "avatars"
+    folder.mkdir(exist_ok=True)
+    (folder / key).write_bytes(raw)
+    return key
+
+
+def existing_ratings(token):
+    path = ROOT / "_tmp" / "rate-existing.json"
+    if os.getenv("GITHUB_RUN_ID") and path.exists():
+        project, run, attempt, ids = json.loads(path.read_text())
+        if (project, run, attempt) == (PROJECT, os.environ["GITHUB_RUN_ID"], os.getenv("GITHUB_RUN_ATTEMPT")):
+            return set(ids)
+    return {doc_id(d) for d in list_docs(token, "rateAgg")}
+
+
 def main():
     sa = ae.service_account()
     if not sa:
@@ -88,12 +121,13 @@ def main():
     token = ae.access_token(sa)
 
     # 1. Аватары и имена: users/{uid} -> avatars.json
+    SITE.mkdir(parents=True, exist_ok=True)
     users = {}
     for d in list_docs(token, "users"):
         uid = doc_id(d)
         f = d.get("fields", {})
         users[uid] = public_user(f)
-    SITE.mkdir(parents=True, exist_ok=True)
+        users[uid]["a"] = thumbnail(users[uid]["a"], SITE)
     avatars = SITE / "avatars.json"
     avatars.write_text(json.dumps(users, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"Аватары: {len(users)} пользователей → site/avatars.json ({avatars.stat().st_size} байт)")
@@ -101,14 +135,19 @@ def main():
     # 2. Пустые сводки оценок для номеров, у которых их ещё нет
     catalog = json.loads((SITE / "catalog.json").read_text(encoding="utf-8"))
     numbers = [n["id"] for n in catalog["numbers"]]
-    have = {doc_id(d) for d in list_docs(token, "rateAgg")}
+    have = existing_ratings(token)
     zeros = {"n": 0, "absent": 0, "idea": 0, "comp": 0, "perf": 0, "stage": 0, "overall": 0}
     made = 0
     for nid in numbers:
         if nid in have:
             continue
         body = {"fields": {k: {"integerValue": str(v)} for k, v in zeros.items()}}
-        ae.api(f"{BASE}/rateAgg?documentId={nid}", token, method="POST", data=body)
+        # Конкурентная оценка между экспортами уже создала сводку. Не затираем её.
+        result = ae.api(f"{BASE}/rateAgg?documentId={quote(nid, safe='')}", token, method="POST", data=body, quiet=True)
+        if result.get("_error") == 409:
+            continue
+        if result.get("_error"):
+            raise RuntimeError("Не удалось создать сводку оценок")
         made += 1
     publish_editor(token)
     print(f"Сводки оценок: создано {made}, было {len(have)}, всего номеров {len(numbers)}")

@@ -1,5 +1,9 @@
 """После сборки с demo.xlsx. Внешние подключения не используются."""
+import base64
+import io
+import os
 import json
+from PIL import Image
 import sys
 import tempfile
 from pathlib import Path
@@ -29,6 +33,24 @@ for state in ["", "pending", "rejected", "approved"]:
     assert result["a"] == ("small" if state == "approved" else "")
     assert "large" not in json.dumps(result)
 
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    buf = io.BytesIO()
+    Image.new("RGB", (96,96), "orange").save(buf, "JPEG")
+    data = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    key = ep.thumbnail(data, path)
+    assert (path / "avatars" / key).read_bytes() == buf.getvalue()
+    assert ep.thumbnail("https://example.invalid", path) == ""
+    assert ep.thumbnail("data:image/jpeg;base64,QQ==", path) == ""
+    assert ep.thumbnail(ep.public_user({"avatar":{"stringValue":data}, "avatarStatus":{"stringValue":"pending"}})["a"], path) == ""
+    (path / "_tmp").mkdir()
+    with patch.object(ep, "ROOT", path), patch.dict(os.environ, GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="1"):
+        (path / "_tmp/rate-existing.json").write_text(json.dumps([ep.PROJECT,"42","1",["rated","zero"]]))
+        with patch.object(ep.ae,"api",side_effect=AssertionError):
+            assert ep.existing_ratings("test") == {"rated","zero"}
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), patch.object(ep.ae,"api",return_value={}) as api:
+            assert not ep.existing_ratings("test")
+            api.assert_called_once()
 with patch.object(ep.ae, "api", return_value={"_error": 404}) as api:
     ep.publish_editor("test")
     writes = api.call_args.kwargs["data"]["writes"]

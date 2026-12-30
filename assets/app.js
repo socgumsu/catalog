@@ -28,7 +28,26 @@
     return p[lb];
   }
   /* слово запроса похоже на слово из каталога с опечаткой (короткие слова ищутся только точно) */
+  // Повторяющиеся имена и направления сравниваем один раз за запрос.
+  var fuzzyQuery = null, fuzzy = new Map(), queryWords = [];
+  function prepareQuery(q) {
+    if (q !== fuzzyQuery) {
+      fuzzyQuery = q;
+      fuzzy.clear();
+      queryWords = nrm2(q).split(" ").filter(Boolean);
+    }
+    return queryWords;
+  }
   function nearWord(w, t) {
+    if (w.length < 5) return false;
+    var memo = fuzzy.get(w);
+    if (!memo && fuzzy.size < 8) { memo = new Map(); fuzzy.set(w, memo); }
+    if (memo && memo.has(t)) return memo.get(t);
+    var result = closeToken(w, t);
+    if (memo && memo.size < 12000) memo.set(t, result);
+    return result;
+  }
+  function closeToken(w, t) {
     var k = w.length >= 9 ? 2 : (w.length >= 5 ? 1 : 0);
     if (!k) return false;
     if (lev(w, t, k) <= k) return true;
@@ -192,7 +211,7 @@ function initCatalog() {
 
     cards.forEach(function (c) {
       c._search = nrm2(c.dataset.search); c._dirs = (c.dataset.direction || "").split(" ");
-      c._tokens = c._search.split(/[^a-zа-я0-9]+/).filter(function (t, i, a) { return t && a.indexOf(t) === i; });
+      c._tokens = Array.from(new Set(c._search.split(/[^a-zа-я0-9]+/).filter(Boolean)));
     });
 
     /* Люди и концерты для области поиска. Данные лежат в самой странице — сервис не нужен. */
@@ -201,7 +220,7 @@ function initCatalog() {
     try { concertsData = JSON.parse(document.getElementById("concerts-json").textContent) || []; } catch (e) { concertsData = []; }
     function prepSearch(obj, parts) {
       obj._hay = nrm2(parts.join(" "));
-      obj._tokens = obj._hay.split(/[^a-zа-я0-9]+/).filter(function (t, i, a) { return t && a.indexOf(t) === i; });
+      obj._tokens = Array.from(new Set(obj._hay.split(/[^a-zа-я0-9]+/).filter(Boolean)));
     }
     peopleData.forEach(function (p) { prepSearch(p, [p.n || "", (p.r || []).join(" ")]); });
     concertsData.forEach(function (c) { prepSearch(c, [c.n || "", c.t || "", c.y || ""]); });
@@ -222,7 +241,7 @@ function initCatalog() {
     }
 
     function textHit(hay, toks, q) {
-      var words = nrm2(q).split(" ").filter(Boolean);
+      var words = prepareQuery(q);
       for (var i = 0; i < words.length; i++) {
         var w = words[i];
         if (hay.indexOf(w) !== -1) continue;
@@ -375,10 +394,15 @@ function initCatalog() {
       return null;
     }
 
+    var lastSort, ordered, lastFilters;
     function apply(pushUrl, keepShown) {
       if (!keepShown) shown = PAGE;
-      syncConcertList();
-      syncDirList();
+      var filters = JSON.stringify([state.t, state.y, state.c, state.d]);
+      if (filters !== lastFilters) {
+        syncConcertList();
+        syncDirList();
+        lastFilters = JSON.stringify([state.t, state.y, state.c, state.d]);
+      }
 
       var q = state.q;
       var scopeOnly = state.scope === "people" || state.scope === "concerts";
@@ -388,22 +412,27 @@ function initCatalog() {
       var concertHits = concertsOn ? (q ? matchConcerts(q) : concertsData) : [];
       var numbersOn = state.scope === "all" || state.scope === "numbers";
 
-      var ordered = cards.slice().sort(function (a, b) {
-        if (state.s === "new") return (+b.dataset.row) - (+a.dataset.row);   // чем ниже строка в таблице, тем новее номер
-        if (state.s === "comments") return (+b.dataset.comments || 0) - (+a.dataset.comments || 0) || (+b.dataset.row) - (+a.dataset.row);
-        if (state.s === "rating") return (+b.dataset.rating || 0) - (+a.dataset.rating || 0) || (+b.dataset.votes || 0) - (+a.dataset.votes || 0) || (+a.dataset.order) - (+b.dataset.order);
-        var ka = sortKey(a), kb = sortKey(b);
-        if (ka === null) return (+a.dataset.order) - (+b.dataset.order);
-        return ka < kb ? -1 : ka > kb ? 1 : (+a.dataset.order) - (+b.dataset.order);
-      });
+      if (lastSort !== state.s) {
+        lastSort = state.s;
+        ordered = cards.slice().sort(function (a, b) {
+          if (state.s === "new") return (+b.dataset.row) - (+a.dataset.row);   // чем ниже строка в таблице, тем новее номер
+          if (state.s === "comments") return (+b.dataset.comments || 0) - (+a.dataset.comments || 0) || (+b.dataset.row) - (+a.dataset.row);
+          if (state.s === "rating") return (+b.dataset.rating || 0) - (+a.dataset.rating || 0) || (+b.dataset.votes || 0) - (+a.dataset.votes || 0) || (+a.dataset.order) - (+b.dataset.order);
+          var ka = sortKey(a), kb = sortKey(b);
+          if (ka === null) return (+a.dataset.order) - (+b.dataset.order);
+          return ka < kb ? -1 : ka > kb ? 1 : (+a.dataset.order) - (+b.dataset.order);
+        });
+        var fragment = document.createDocumentFragment();
+        ordered.forEach(function (card) { fragment.appendChild(card); });
+        grid.appendChild(fragment);
+      }
       var visible = 0, drawn = 0;
       ordered.forEach(function (card) {
         var ok = matches(card);
         if (ok) visible++;
         var show = ok && drawn < shown;
         if (show) drawn++;
-        card.hidden = !show;
-        grid.appendChild(card);
+        if (card.hidden === show) card.hidden = !show;
       });
 
       var nSel = (state.t ? 1 : 0) + (state.y ? 1 : 0) + (state.c ? 1 : 0) + (state.d ? 1 : 0);
@@ -636,7 +665,7 @@ function initCatalog() {
         qInput.value = it.label; state.q = it.label; apply(true);
       }
       function render() {
-        var v = qInput.value.trim(), words = nrm2(v).split(" ").filter(Boolean);
+        var v = qInput.value.trim(), words = prepareQuery(v);
         clear();
         list = [];
         if (!words.length) {
@@ -653,17 +682,21 @@ function initCatalog() {
           if (state.scope === "people") pool = items.filter(function (it) { return it.kind === "Человек"; });
           else if (state.scope === "numbers") pool = items.filter(function (it) { return it.kind === "Номер"; });
           else if (state.scope === "concerts") pool = items.filter(function (it) { return it.kind === "Концерт"; });
-          var scored = [];
-          /* Название концерта важнее всего, что с ним связано: при запросе от трёх букв
-             концерты идут первыми, а номера и направления этого концерта — следом. */
+          var buckets = Object.create(null);
+          var compare = function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (b[3].n > 0) - (a[3].n > 0) || a[3].label.localeCompare(b[3].label, "ru"); };
           var concertFirst = v.length >= 3;
           pool.forEach(function (it) {
-            var s = score(it, words);
-            if (s >= 0) scored.push([it.kind === "Концерт" && concertFirst ? 0 : 1, s, KIND_RANK[it.kind], it]);
+            var rank = score(it, words);
+            if (rank < 0) return;
+            var row = [it.kind === "Концерт" && concertFirst ? 0 : 1, rank, KIND_RANK[it.kind], it];
+            var best = buckets[it.kind] || (buckets[it.kind] = []);
+            var i = best.length;
+            while (i && compare(row, best[i - 1]) < 0) i--;
+            if (i >= KIND_CAP[it.kind]) return;
+            best.splice(i, 0, row);
+            if (best.length > KIND_CAP[it.kind]) best.pop();
           });
-          scored.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (b[3].n > 0) - (a[3].n > 0) || a[3].label.localeCompare(b[3].label, "ru"); });
-          var used = {};
-          list = scored.filter(function (x) { var k = x[3].kind; used[k] = (used[k] || 0) + 1; return used[k] <= KIND_CAP[k]; }).slice(0, MAXS).map(function (x) { return x[3]; });
+          list = Object.values(buckets).flat().sort(compare).slice(0, MAXS).map(function (row) { return row[3]; });
           if (!list.length) { close(); return; }
         }
         list.forEach(function (it, i) {

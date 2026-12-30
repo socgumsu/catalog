@@ -21,7 +21,9 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Проверить клиент, сборку и кэш
         run: |
-          node --check assets/social.js
+          node --check assets/app.js
+          for script in assets/social*.js; do node --input-type=module --check < "$script"; done
+          node tests/later.js
           python build.py
           python tests/build.py
           find site/img -type f | sort | xargs sha256sum > "$RUNNER_TEMP/images.sha256"

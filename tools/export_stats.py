@@ -13,6 +13,7 @@
 плюс сортировки «по обсуждению» и «по оценке». Клиент Firestore не трогает.
 """
 import json
+from urllib.parse import urlencode
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,15 +31,15 @@ BASE = f"{ae.FS}/projects/{PROJECT}/databases/(default)/documents"
 
 
 def list_docs(token, coll, page=300):
-    """Все документы коллекции (с постраничной догрузкой)."""
-    out = []
-    url = f"{BASE}/{coll}?pageSize={page}"
-    while url:
-        data = ae.api(url, token)
-        out.extend(data.get("documents", []))
-        nxt = data.get("nextPageToken")
-        url = f"{BASE}/{coll}?pageSize={page}&pageToken={nxt}" if nxt else None
-    return out
+    """Только используемые поля. Держим в памяти одну страницу."""
+    masks = {"buzz": ["total"], "rateAgg": ["n", "idea", "comp", "perf", "stage", "overall"]}
+    params = {"pageSize": page, "mask.fieldPaths": masks[coll]}
+    while True:
+        data = ae.api(f"{BASE}/{coll}?" + urlencode(params, doseq=True), token)
+        yield from data.get("documents", [])
+        if not data.get("nextPageToken"):
+            break
+        params["pageToken"] = data["nextPageToken"]
 
 
 def doc_id(doc):
@@ -72,8 +73,10 @@ def main():
             stats.setdefault(nid, {})["c"] = total
 
     rated = 0
+    existing = []
     for d in list_docs(token, "rateAgg"):
         nid = doc_id(d)
+        existing.append(nid)
         f = d.get("fields")
         n = num(f, "n")
         overall = num(f, "overall")
@@ -93,6 +96,10 @@ def main():
         item["n"] = n
         rated += 1
 
+    if os.getenv("GITHUB_RUN_ID"):
+        path = ROOT / "_tmp" / "rate-existing.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([PROJECT, os.environ["GITHUB_RUN_ID"], os.getenv("GITHUB_RUN_ATTEMPT"), existing]))
     DATA.mkdir(parents=True, exist_ok=True)
     out = DATA / "stats.json"
     payload = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "numbers": stats}

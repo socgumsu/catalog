@@ -119,4 +119,46 @@ commit("bob", write("likes/old_bob", dict(uid="bob", userName="Bob", commentId="
 assert request("/comments/old", "bob")["fields"]["likeCount"] == field(1)
 commit("bob", {"delete": ROOT + "/likes/old_bob"}, change(-1))
 assert request("/comments/old", "bob")["fields"]["likeCount"] == field(0)
+# Владелец создаёт личный плейлист с пустым списком, выдачу по uid проверяем отдельно.
+def playlist(path, ids, create=False):
+    item = write(path, dict(uid="alice", name="Test", ownerName="Alice", numberIds=ids), "updatedAt")
+    if create:
+        item["updateTransforms"].append({"fieldPath":"createdAt", "setToServerValue":"REQUEST_TIME"})
+    return item
+
+
+private = "privatePlaylists/sample"
+public = "playlists/sample"
+commit("alice", playlist(private, [], True))
+request("/" + private, "alice")
+for user in ["", "bob", "admin", "mod"]:
+    request("/" + private, user, expected=403)
+    request("/privatePlaylists", user, expected=403)
+    commit(user, {"delete":ROOT+"/"+private}, expected=403)
+    commit(user, playlist(private, [], True), expected=403)
+for user in ["alice", "bob"]:
+    request(":runQuery", user, {"structuredQuery":{"from":[{"collectionId":"privatePlaylists"}],
+        "where":{"fieldFilter":{"field":{"fieldPath":"uid"},"op":"EQUAL","value":field("alice")}}, "limit":30}},
+        expected=200 if user=="alice" else 403)
+# Не расходуем квоту на смену видимости. Несколько номеров и порядок должны сохраняться.
+seed = playlist(public, ["n2","n1"], True)
+commit("seed", seed)
+def move(src, dst, uid="alice", expected=200, tamper=False):
+    item = playlist(dst, [])
+    item["update"]["fields"] = request("/"+src, "alice")["fields"]
+    del item["update"]["fields"]["updatedAt"]
+    if tamper:
+        item["update"]["fields"]["numberIds"] = field(["extra"])
+    commit(uid, item, {"delete": ROOT+"/"+src}, expected=expected)
+
+
+commit("alice", {"delete": ROOT+"/"+private})
+move(public, private, "bob", 403)
+move(public, private, expected=403, tamper=True)
+move(public, private)
+request("/"+public, expected=404)
+request("/"+private, "bob", expected=403)
+assert request("/"+private, "alice")["fields"]["numberIds"] == field(["n2","n1"])
+move(private, public)
+assert request("/"+public)["fields"]["numberIds"] == field(["n2","n1"])
 print("OK")

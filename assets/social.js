@@ -505,6 +505,7 @@
     clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 9000);
   }
   function clearPrivateState() {
+    dropPlaylists();
     avatars = {}; avatarsBig = {}; avatarStatus = {}; nicks = {}; realNames = {}; userLinks = {};
     ["me:", "ua:", "pub:claim:", "user:claims:", "admin:", "comments:"].forEach(cdrop);
     avatarPending = {};
@@ -609,7 +610,7 @@
   }
 
   /* Файл avatars.json собирается при сборке сайта (tools/export_public.py):
-     в нём фото, ники, имена и ссылки всех пользователей. Читаем один раз,
+     в нём имена файлов миниатюр, ники, имена и ссылки всех пользователей. Читаем один раз,
      поэтому страницы не делают по запросу в Firestore на каждого автора.
      До первой выгрузки показываем инициалы. */
   var staticUsers = null, staticUsersJob = null;
@@ -644,7 +645,8 @@
     if (others.length) tasks.push(loadStaticUsers().then(function (fixed) {
       others.forEach(function (id) {
         var f = fixed[id] || {};
-        useUser(id, f.a, f.n, f.m, f.l);
+        var src = /^[a-f0-9]{64}\.(jpg|png|webp)$/.test(f.a) ? ROOT + "avatars/" + f.a : "";
+        useUser(id, src, f.n, f.m, f.l);
       });
     }));
     return Promise.all(tasks);
@@ -654,7 +656,7 @@
 
   function avatarNode(uid, name, size) {
     var cls = "avatar avatar-" + (size || "s");
-    if (avatars[uid]) return el("img", { class: cls, src: avatars[uid], alt: "", "data-photo": avatars[uid] });
+    if (avatars[uid]) return el("img", { class: cls, src: avatars[uid], loading: "lazy", decoding: "async", alt: "", "data-photo": avatars[uid] });
     var ch = (String(name || "?").trim().charAt(0) || "?").toUpperCase();
     var n = el("span", { class: cls + " avatar-init", "aria-hidden": "true", text: ch });
     n.style.background = "hsl(" + hue(String(uid || name)) + ",35%,32%)";
@@ -2290,40 +2292,63 @@
   function loadUserRatingsMore(uid, afterCursor) {
     return fetchUserPage("ratings", uid, [], "updatedAt", mapRating, USER_PAGE, afterCursor);
   }
-  function loadUserPlaylists(uid, fresh) {
-    return cached("user:pl:" + uid, TTL.userPage, fresh === true, function () {
-      return fb.f.getDocs(fb.f.query(fcol("playlists"), fb.f.where("uid", "==", uid), fb.f.limit(60))).then(function (s) {
-        return s.docs.map(function (d) { var x = d.data(); return { id: d.id, name: x.name, numberIds: x.numberIds || [], createdAt: x.createdAt }; });
+  function plCollection(hidden) { return hidden ? "privatePlaylists" : "playlists"; }
+  function plRef(p) { return fdoc(plCollection(p.hidden) + "/" + p.id); }
+  function loadUserPlaylists(uid, includePrivate) {
+    // Не сохраняем в localStorage ни закрытые списки, ни устаревшие публичные копии.
+    function read(hidden) {
+      var q = fb.f.query(fcol(plCollection(hidden)), fb.f.where("uid", "==", uid), fb.f.limit(PL_MAX));
+      return fb.f.getDocsFromServer(q).then(function (s) {
+        return s.docs.map(function (d) {
+          var x = d.data();
+          return {id:d.id, hidden:hidden, name:x.name, numberIds:x.numberIds || [], createdAt:x.createdAt};
+        });
       });
+    }
+    if (!includePrivate || !mine(uid)) return read(false);
+    return Promise.all([read(false), read(true)]).then(function (parts) {
+      return mine(uid) ? parts[0].concat(parts[1]) : [];
     });
   }
   function dropPlaylists() { cdrop("user:pl:"); }
+  function privacyField(input) {
+    return el("label", {class:"set-check"}, input, el("span", {text:"Виден только мне"}));
+  }
+  function switchVisibility(p, uid) {
+    var from = plRef(p), to = plRef({id:p.id, hidden:!p.hidden});
+    return fb.f.runTransaction(fb.db, async function (tx) {
+      var snap = await tx.get(from);
+      if (!mine(uid) || !snap.exists() || snap.data().uid !== uid) throw new Error("Список недоступен.");
+      tx.set(to, Object.assign({}, snap.data(), {updatedAt:fb.f.serverTimestamp()}));
+      tx.delete(from);
+    }).then(dropPlaylists);
+  }
   var PL_MAX = 30, PL_ITEMS = 200;
-  function plCreate(name, ids) {
+  function plCreate(name, ids, hidden) {
     ids = ids || [];
     var data = {
       uid: state.user.uid, ownerName: state.user.displayName || "Без имени", name: name, numberIds: ids,
       createdAt: fb.f.serverTimestamp(), updatedAt: fb.f.serverTimestamp()
     };
-    if (!ids.length) return fb.f.addDoc(fcol("playlists"), data).then(function (r) { dropPlaylists(); return r; });
+    if (!ids.length) return fb.f.addDoc(fcol(plCollection(hidden)), data).then(function (r) { dropPlaylists(); return r; });
     /* Создание сразу с номером — это тоже добавление: тот же дневной лимит, что и у plAddNumber */
     return readUsage("d").then(function (cur) {
       if ((cur.plAdds || 0) + ids.length > LIM.plAdds) throw new Error("Лимит: " + LIM.plAdds + " добавлений в плейлисты в день. Продолжить можно завтра.");
-      var b = fb.f.writeBatch(fb.db), ref = fb.f.doc(fcol("playlists"));
+      var b = fb.f.writeBatch(fb.db), ref = fb.f.doc(fcol(plCollection(hidden)));
       b.set(ref, data);
       bumpUsage(b, "d", cur, "plAdds");
       return b.commit().then(function () { dropPlaylists(); return ref; });
     });
   }
   function plSetItems(p, ids) {
-    return fb.f.updateDoc(fdoc("playlists/" + p.id), { numberIds: ids, updatedAt: fb.f.serverTimestamp() }).then(function () { dropPlaylists(); p.numberIds = ids; });
+    return fb.f.updateDoc(plRef(p), { numberIds: ids, updatedAt: fb.f.serverTimestamp() }).then(function () { dropPlaylists(); p.numberIds = ids; });
   }
   /* Добавление номера в плейлист — с дневным лимитом, как у лайков: счётчик usage растёт в том же пакете */
   function plAddNumber(p, ids) {
     return readUsage("d").then(function (cur) {
       if ((cur.plAdds || 0) + 1 > LIM.plAdds) throw new Error("Лимит: " + LIM.plAdds + " добавлений в плейлисты в день. Продолжить можно завтра.");
       var b = fb.f.writeBatch(fb.db);
-      b.update(fdoc("playlists/" + p.id), { numberIds: ids, updatedAt: fb.f.serverTimestamp() });
+      b.update(plRef(p), { numberIds: ids, updatedAt: fb.f.serverTimestamp() });
       bumpUsage(b, "d", cur, "plAdds");
       return b.commit();
     }).then(function () { dropPlaylists(); p.numberIds = ids; });
@@ -2597,12 +2622,14 @@
       return loadUserPlaylists(uid, true).then(draw, function (e) { loadErr = errText(e); draw([]); });
     }
     function draw(list) {
+      if (self && !mine(uid)) { clear(panel); return; }
       curList = list || [];
       clear(panel);
       list = curList.slice().sort(function (a, b) { return tsMs(b.createdAt) - tsMs(a.createdAt); });
       if (self && mine(uid)) laterPanel(panel, uid, info);
       if (loadErr) { panel.append(errorState("Плейлисты не загрузились: " + loadErr, reload)); return; }
       if (self) {
+        var hidden = el("input", {type:"checkbox", checked:true});
         var inp = el("input", { class: "c-input", type: "text", maxlength: "80", placeholder: "Название нового плейлиста", "aria-label": "Название плейлиста" });
         var msg = el("p", { class: "msg msg-err", hidden: true });
         var go = el("button", { type: "submit", class: "btn btn-s", text: "Создать" });
@@ -2612,12 +2639,12 @@
           if (!er && list.length >= PL_MAX) er = "Можно создать до " + PL_MAX + " плейлистов.";
           if (er) { msg.textContent = er; msg.hidden = false; return; }
           go.disabled = true;
-          plCreate(inp.value.trim(), []).then(function () { return loadUserPlaylists(uid, true); }).then(draw, function (e) { go.disabled = false; msg.textContent = errText(e); msg.hidden = false; });
-        } }, el("div", { class: "c-row" }, inp, go), msg));
+          plCreate(inp.value.trim(), [], hidden.checked).then(function () { return loadUserPlaylists(uid, true); }).then(draw, function (e) { go.disabled = false; msg.textContent = errText(e); msg.hidden = false; });
+        } }, el("div", { class: "c-row" }, inp, go), privacyField(hidden), msg));
       }
       if (!list.length) {
         panel.append(self
-          ? emptyState("Публичных плейлистов пока нет", "Создайте первый, а номера добавляйте кнопкой «В плейлист» на странице номера.", null, "≡")
+          ? emptyState("Других плейлистов пока нет", "Создайте первый, а номера добавляйте кнопкой «В плейлист» на странице номера.", null, "≡")
           : emptyState("Плейлистов пока нет", "Когда человек соберёт плейлисты, они появятся здесь.", el("a", { class: "btn btn-s", href: ROOT || "./", text: "Выбрать номер" }), "≡"));
         return;
       }
@@ -2639,11 +2666,11 @@
           el("summary", { "aria-label": "Плейлист «" + p.name + "», " + (ids.length ? ids.length + " " + plural(ids.length, "номер", "номера", "номеров") : "пустой") }, plDeck(ids),
             el("span", { class: "pl-face" },
               el("span", { class: "pl-face-top" },
-                el("span", { class: "pl-name", text: p.name }),
+                el("span", { class: "pl-name", text: p.name + (p.hidden ? " · только я" : "") }),
                 el("span", { class: "pl-caret", "aria-hidden": "true", text: "▾" })),
               el("span", { class: "people-n", text: ids.length ? ids.length + " " + plural(ids.length, "номер", "номера", "номеров") : "пустой" }))),
           ids.length ? items : el("p", { class: "c-hint", text: "В плейлисте пока нет номеров." }),
-          ids.length > MAX_ROWS ? el("p", { class: "pl-all" }, el("a", { class: "btn btn-s", href: ROOT + "list/?id=" + encodeURIComponent(p.id), text: "Открыть полностью — все " + ids.length + " " + plural(ids.length, "номер", "номера", "номеров") })) : null);
+          ids.length > MAX_ROWS ? el("p", { class: "pl-all" }, el("a", { class: "btn btn-s", href: ROOT + "list/?id=" + encodeURIComponent(p.id) + (p.hidden ? "&private=1" : ""), text: "Открыть полностью — все " + ids.length + " " + plural(ids.length, "номер", "номера", "номеров") })) : null);
         /* раскрытие карточки переживает перерисовки (меню «⋯», режим правки, «убрать») */
         card.addEventListener("toggle", function () { openState[p.id] = card.open; });
         if (!self) { grid.append(card); return; }
@@ -2659,7 +2686,15 @@
           el("button", { type: "button", class: "pl-menu-item", role: "menuitem", text: orderMode[p.id] ? "Готово с порядком" : "Порядок номеров", onclick: function () {
             orderMode[p.id] = !orderMode[p.id]; menuOpen[p.id] = false; draw(list);
           } }),
-          el("button", { type: "button", class: "pl-menu-item", role: "menuitem", text: "Скопировать ссылку", onclick: function () {
+          el("button", {type:"button", class:"pl-menu-item", role:"menuitem",
+            text:p.hidden ? "Сделать публичным" : "Сделать приватным", onclick:function (ev) {
+              if (!mine(uid) || (p.hidden && !confirm("Открыть доступ к плейлисту всем, в том числе по прежней ссылке?"))) return;
+              var button = ev.currentTarget;
+              button.disabled = true;
+              menuOpen[p.id] = false;
+              switchVisibility(p, uid).then(reload, function (e) { button.disabled = false; toast(errText(e)); });
+            }}),
+          p.hidden ? null : el("button", { type: "button", class: "pl-menu-item", role: "menuitem", text: "Скопировать ссылку", onclick: function () {
             menuOpen[p.id] = false;
             shareButton(null, p.name || "Плейлист", location.origin + ROOT + "list/?id=" + encodeURIComponent(p.id), "Скопировать ссылку");
             draw(list);
@@ -2667,13 +2702,13 @@
           el("button", { type: "button", class: "pl-menu-item danger", role: "menuitem", text: "Удалить плейлист", onclick: function () {
             menuOpen[p.id] = false;
             if (!confirm("Удалить плейлист «" + p.name + "»?")) { draw(list); return; }
-            fb.f.deleteDoc(fdoc("playlists/" + p.id)).then(function () { dropPlaylists(); return loadUserPlaylists(uid, true); }).then(draw, function (e) { toast(errText(e)); });
+            fb.f.deleteDoc(plRef(p)).then(function () { dropPlaylists(); return loadUserPlaylists(uid, true); }).then(draw, function (e) { toast(errText(e)); });
           } })) : null;
         grid.append(el("div", { class: "pl-wrap" }, card, kebab, menu));
       });
       panel.append(grid);
     }
-    return loadUserPlaylists(uid).then(draw, function (e) { loadErr = errText(e); draw([]); });
+    return loadUserPlaylists(uid, self).then(draw, function (e) { loadErr = errText(e); draw([]); });
   }
 
   /* host — блок страницы. Если внутри уже лежит панель «Номера» (#p-nums), она становится первой вкладкой. */
@@ -2745,8 +2780,9 @@
   function initPlaylistAdd() {
     var host = document.getElementById("pl-add");
     if (!host) return;
-    var nid = host.dataset.number, open = false, lists = null, busy = false;
-    laterProgress(nid, function () { toast("Номер убран из «Смотреть позже»."); if (open) draw(); });
+    var nid = host.dataset.number, open = false, lists = null, busy = false, owner = "";
+    laterProgress(nid, function () { laterBox = null; toast("Номер убран из «Смотреть позже»."); if (open) draw(); });
+    var laterBox = null, listError = false;
     function setOpen(v) { open = v; draw(); }
     /* Клик, которым попап только что открыли, не должен сразу его закрыть:
        кнопка пересоздаётся в draw(), и к моменту всплытия до document её уже нет в host. */
@@ -2765,15 +2801,32 @@
         if (!state.user) { toast("Войдите, чтобы собирать плейлисты."); return; }
         e.stopPropagation();
         open = !open;
-        if (open && !lists) { loadUserPlaylists(state.user.uid, true).then(function (l) { lists = l; draw(); }, function (e) { lists = []; toast(errText(e)); draw(); }); }
+        if (open) {
+          listError = false;
+          lists = null;
+          var uid = state.user.uid;
+          loadUserPlaylists(uid, true).then(function (l) { if (mine(uid)) { lists = l; draw(); } },
+            function (e) { if (mine(uid)) { listError = true; draw(); } });
+        }
         draw();
       } });
       host.append(btn);
-      if (!open || !state.user) return;
+      if (!open || !state.user) { laterBox = null; return; }
       var box = el("div", { class: "pl-pop pop-panel", id: "pl-pop", role: "dialog", "aria-label": "В плейлист" },
         el("div", { class: "pop-head" }, el("strong", { text: "В плейлист" }),
           el("button", { type: "button", class: "pop-close", "aria-label": "Закрыть", text: "×", onclick: function () { setOpen(false); } })));
-      laterControl(box, nid);
+      if (!laterBox) {
+        laterBox = el("div");
+        laterControl(laterBox, nid);
+      }
+      box.append(laterBox);
+      if (listError) {
+        box.append(el("p", {class:"c-hint", text:"Другие плейлисты не загрузились. Откройте меню ещё раз."}));
+        host.append(box);
+        document.addEventListener("click", onDocClick);
+        document.addEventListener("keydown", onKey);
+        return;
+      }
       if (!lists) { box.append(loadingState("Загружаем плейлисты…")); host.append(box); document.addEventListener("click", onDocClick); document.addEventListener("keydown", onKey); return; }
       lists.forEach(function (p) {
         var has = (p.numberIds || []).indexOf(nid) !== -1;
@@ -2787,9 +2840,10 @@
           /* добавление идёт через лимит, убирание — без него */
           (adding ? plAddNumber(p, ids) : plSetItems(p, ids)).then(function () { busy = false; draw(); }, function (e) { busy = false; cb.checked = !cb.checked; toast(errText(e)); });
         });
-        box.append(el("label", { class: "pl-row" }, cb, plStack(p.numberIds), el("span", { text: p.name })));
+        box.append(el("label", { class: "pl-row" }, cb, plStack(p.numberIds), el("span", { text: p.name + (p.hidden ? " · только я" : "") })));
       });
       if (!lists.length) box.append(el("p", { class: "c-hint", text: "У вас пока нет плейлистов. Создайте первый:" }));
+      var hidden = el("input", {type:"checkbox", checked:true});
       var inp = el("input", { class: "c-input", type: "text", maxlength: "80", placeholder: "Новый плейлист", "aria-label": "Название нового плейлиста" });
       var msg = el("p", { class: "msg msg-err", hidden: true });
       var go = el("button", { type: "submit", class: "btn btn-s", text: "Создать и добавить" });
@@ -2799,30 +2853,41 @@
         if (!er && lists.length >= PL_MAX) er = "Можно создать до " + PL_MAX + " плейлистов.";
         if (er) { msg.textContent = er; msg.hidden = false; return; }
         go.disabled = true;
-        plCreate(inp.value.trim(), [nid]).then(function () { return loadUserPlaylists(state.user.uid, true); }).then(function (l) { lists = l; draw(); },
+        var uid = state.user.uid;
+        plCreate(inp.value.trim(), [nid], hidden.checked).then(function () { return loadUserPlaylists(uid, true); }).then(function (l) { if (mine(uid)) { lists = l; draw(); } },
           function (e) { go.disabled = false; msg.textContent = errText(e); msg.hidden = false; });
-      } }, el("div", { class: "c-row" }, inp, go), msg),
-        el("p", { class: "c-hint" }, "Плейлисты видны всем на вашей странице."));
+      } }, el("div", { class: "c-row" }, inp, go), privacyField(hidden), msg));
       host.append(box);
       document.addEventListener("click", onDocClick);
       document.addEventListener("keydown", onKey);
     }
-    views.push(function () { if (!state.user) { open = false; lists = null; } draw(); });
+    views.push(function () {
+      var next = state.user ? state.user.uid : "";
+      if (owner !== next) { open = false; lists = null; owner = next; }
+      draw();
+    });
     draw();
   }
 
   /* ------------------------------------------------------------ страница плейлиста
-     Сюда ведёт «Открыть полностью» из карточки плейлиста: все номера с обложками. Плейлисты читают все, вход не нужен. */
+     Закрытые списки читаются с сервера только после входа. */
   function initPlPage() {
     var box = document.getElementById("pl-page");
     if (!box) return;
-    var pid = new URLSearchParams(location.search).get("id") || "";
+    var params = new URLSearchParams(location.search), pid = params.get("id") || "";
+    var hidden = params.get("private") === "1", generation = 0;
     function load() {
+      var request = ++generation, uid = state.user && state.user.uid;
+      clear(box);
+      if (hidden && !uid) { box.append(signInPrompt("Личный плейлист", "Войдите как владелец плейлиста.")); return; }
+      if (pid.includes("/")) pid = "";
       if (!pid) { clear(box).append(emptyState("Нет ссылки на плейлист", "Откройте страницу человека и выберите плейлист там.", el("a", { class: "btn btn-s", href: ROOT || "./", text: "Выбрать номер" }), "≡")); return Promise.resolve(); }
-      return Promise.all([fb.f.getDoc(fdoc("playlists/" + pid)), catalogInfo()]).then(function (r) {
+      return Promise.all([fb.f.getDocFromServer(plRef({id:pid, hidden:hidden})), catalogInfo()]).then(function (r) {
+        if (generation !== request || (hidden && !mine(uid))) return;
         var s = r[0], info = r[1];
         if (!s.exists()) { clear(box).append(emptyState("Плейлист не найден", "Возможно, владелец удалил его.", el("a", { class: "btn btn-s", href: ROOT || "./", text: "Выбрать номер" }), "≡")); return; }
         var p = s.data(), ids = p.numberIds || [], byId = {};
+        p.id = pid; p.hidden = hidden;
         (info.numbers || []).forEach(function (n) { byId[n.id] = n; });
         clear(box);
         box.append(
@@ -2833,7 +2898,7 @@
         if (!ids.length) { box.append(emptyState("В плейлисте пока нет номеров", "Номера добавляются кнопкой «В плейлист» на странице номера.", el("a", { class: "btn btn-s", href: ROOT || "./", text: "Выбрать номер" }), "≡")); return; }
         var owner = !!(state.user && state.user.uid === p.uid);
         var tools = el("div", { class: "pl-page-tools" });
-        tools.append(shareButton(null, p.name || "Плейлист", location.href, "Поделиться плейлистом"));
+        if (!hidden) tools.append(shareButton(null, p.name || "Плейлист", location.href, "Поделиться плейлистом"));
         var orderBox = null;
         if (owner && ids.length > 1) {
           var ordered = ids.slice();
@@ -2846,7 +2911,7 @@
           function swapOrder(i, d) {
             var j = i + d; if (j < 0 || j >= ordered.length) return;
             var t = ordered[i]; ordered[i] = ordered[j]; ordered[j] = t;
-            plSetItems({ id: p.id, numberIds: ordered }, ordered.slice()).then(function () { paintOrder(); }, function (e) { toast(errText(e)); });
+            plSetItems(p, ordered.slice()).then(function () { paintOrder(); }, function (e) { toast(errText(e)); });
           }
           function paintOrder() {
             clear(orderBox);
@@ -2875,10 +2940,12 @@
         });
         box.append(grid);
       }, function (e) {
+        if (generation !== request) return;
+        if (hidden && isDenied(e)) { clear(box).append(emptyState("Плейлист недоступен", "Проверьте аккаунт владельца.")); return; }
         clear(box).append(errorState("Плейлист не загрузился: " + errText(e), function () { clear(box).append(loadingState("Загружаем плейлист…")); load(); }));
       });
     }
-    load();
+    views.push(function () { if (state.ready) load(); });
   }
 
   /* ------------------------------------------------------------ страница пользователя
@@ -3604,2831 +3671,81 @@
     return { el: wrap, get: function () { return list.slice(); } };
   }
 
-  /* ------------------------------------------------------------ правка прямо на странице номера
-     Администратор на /n/<id>/ жмёт «Править номер» и меняет то, что видно из Google Таблицы:
-     название, коллектив, концерт, учебный год, направления, участников, постановщиков, описание.
-     Изменения уходят документами в очередь edits (как у /admin/), а на сайт попадают по кнопке
-     «Обновить сайт»: сборка переносит правки в таблицу и пересобирает страницы. */
-  function initNumberEdit() {
-    var cm = document.getElementById("comments");
-    var mainEl = document.querySelector(".number-main");
-    var side = document.querySelector(".number-side");
-    if (!cm || !mainEl || !side) return;
-    var nid = cm.dataset.number;
-    var E = { open: false, busy: false, publishing: false, data: null, num: null, con: null, orig: null, in: {}, lists: {}, status: null, pubBtn: null };
-    var bar = el("div", { class: "ed-bar", hidden: true });
-    mainEl.insertBefore(bar, mainEl.querySelector(".num-actions") || null);
 
-    function adminOn() { return !!(state.ready && state.user && can("catalog")); }
-    function toggleAddLink() {
-      var a = document.getElementById("num-add");
-      if (a) a.hidden = adminOn();
-    }
-    function splitNames(v) { return String(v || "").split(/[,;]+/).map(function (s) { return s.trim(); }).filter(Boolean); }
-    function cName(c) { return (c && (c.name || c.title)) || ""; }
-    function dirNames(d) {
-      return ((d && d.directions) || []).map(function (x) { return typeof x === "string" ? x : ((x && x.name) || ""); }).filter(Boolean);
-    }
-    function findConcert(d, name) {
-      var list = (d && d.concerts) || [];
-      for (var i = 0; i < list.length; i++) if (cName(list[i]) === name) return list[i];
-      return null;
-    }
-    function note(msg, kind) {
-      if (!E.status) return;
-      E.status.textContent = msg;
-      E.status.className = "ed-status" + (kind === "ok" ? " ed-ok" : kind === "err" ? " ed-err" : "");
-    }
-
-    function drawBar() {
-      toggleAddLink();
-      if (!adminOn()) { bar.hidden = true; return; }
-      bar.hidden = false;
-      if (E.open) return;
-      clear(bar);
-      bar.className = "ed-bar";
-      bar.append(
-        el("button", { type: "button", class: "btn btn-s", text: "Править номер", onclick: function () { enter(); } }),
-        el("span", { class: "ed-hint", text: "Видите это только вы. Правки уйдут в Google Таблицу, а на сайт — " + (can("build") ? "по кнопке «Обновить сайт»." : "после сборки, которую запускает администратор.") }));
-    }
-
-    function loadData() {
-      var uid = state.user.uid, editor = can("catalog");
-      return loadCatalogForm(editor).then(function (d) {
-        if (!state.user || uid !== state.user.uid || editor !== can("catalog")) throw new Error("Сменился аккаунт");
-        E.data = d;
-        return d;
-      });
-    }
-
-    function enter() {
-      if (E.busy || E.open) return;
-      E.busy = true;
-      loadData().then(function (d) {
-        E.busy = false;
-        var num = null, list = (d.numbers || []);
-        for (var i = 0; i < list.length; i++) if (list[i].id === nid) { num = list[i]; break; }
-        if (!num) { toast("Номера нет в данных для правки. Обновите страницу после ближайшей сборки."); return; }
-        E.num = num;
-        E.con = findConcert(d, num.concert || "");
-        E.orig = {
-          title: num.title || "",
-          collective: num.collective || "",
-          concert: num.concert || "",
-          direction: num.direction || "",
-          direction2: num.direction2 || "",
-          season: (E.con && E.con.season) || "",
-          about: num.about || "",
-          performers: splitNames(num.performers),
-          choreographers: splitNames(num.choreographers)
-        };
-        buildEdit(d);
-      }, function () { E.busy = false; toast("Не удалось загрузить данные для правки. Проверьте соединение и обновите страницу."); });
-    }
-
-    function optSelect(list, value, emptyText) {
-      var s = el("select", { class: "ed-in" });
-      if (emptyText) s.append(el("option", { value: "", text: emptyText }));
-      list.forEach(function (v) { s.append(el("option", { value: v, text: v })); });
-      s.value = value || "";
-      return s;
-    }
-
-    function buildEdit(d) {
-      E.open = true;
-      var h1 = mainEl.querySelector("h1");
-      var titleInp = el("input", { class: "ed-in ed-title", type: "text", "aria-label": "Название номера" });
-      titleInp.value = E.orig.title;
-      if (h1) { mainEl.insertBefore(titleInp, h1); h1.hidden = true; } else mainEl.prepend(titleInp);
-      E.in.title = titleInp;
-
-      var colP = mainEl.querySelector(".collective");
-      var colInp = el("input", { class: "ed-in ed-collective", type: "text", placeholder: "Коллектив (если есть)", "aria-label": "Название коллектива" });
-      colInp.value = E.orig.collective;
-      mainEl.insertBefore(colInp, titleInp.nextSibling);
-      if (colP) colP.hidden = true;
-      E.in.collective = colInp;
-
-      var people = (d.people || []).map(function (p) { return p && p.name; }).filter(Boolean);
-      var concerts = ((d.concerts || []).map(cName)).filter(Boolean).sort(function (a, b) { return a.localeCompare(b, "ru"); });
-      var dirs = dirNames(d);
-      var seasons = [];
-      (d.concerts || []).forEach(function (c) { if (c.season && seasons.indexOf(c.season) < 0) seasons.push(c.season); });
-
-      var dl = el("dl", { class: "facts ed-facts" });
-      var conSel = optSelect(concerts, E.orig.concert);
-      E.in.concert = conSel;
-      dl.append(el("div", null, el("dt", { text: "Концерт" }), el("dd", null, conSel)));
-      var seasonInp = el("input", { class: "ed-in", type: "text", list: "ed-seasons", placeholder: "2025–2026", "aria-label": "Учебный год" });
-      seasonInp.value = E.orig.season;
-      E.in.season = seasonInp;
-      dl.append(el("div", null, el("dt", { text: "Учебный год" }), el("dd", null, seasonInp)));
-      var dirSel = optSelect(dirs, E.orig.direction, "— нет —");
-      E.in.direction = dirSel;
-      dl.append(el("div", null, el("dt", { text: "Направление" }), el("dd", null, dirSel)));
-      var dir2Sel = optSelect(dirs, E.orig.direction2, "— нет —");
-      E.in.direction2 = dir2Sel;
-      dl.append(el("div", null, el("dt", { text: "Ещё направление" }), el("dd", null, dir2Sel)));
-
-      var oldDl = side.querySelector(".facts");
-      if (oldDl) oldDl.replaceWith(dl); else side.insertBefore(dl, side.firstChild);
-      var oldAbout = side.querySelector(".about");
-      var ta = el("textarea", { class: "ed-in ed-about", rows: "5", placeholder: "Описание номера (если нужно)", "aria-label": "Описание" });
-      ta.value = E.orig.about;
-      E.in.about = ta;
-      var aboutWrap = el("div", { class: "about ed-about-wrap" }, ta);
-      if (oldAbout) oldAbout.replaceWith(aboutWrap); else dl.parentNode.insertBefore(aboutWrap, dl.nextSibling);
-
-      var chSec = side.querySelector("section.people");
-      if (!chSec) {
-        chSec = el("section", { class: "people" }, el("h2", { text: OFFSTAGE ? "Замыкающие" : "Постановщики" }), el("ul"));
-        side.insertBefore(chSec, side.querySelector("#performers") || null);
-      }
-      var chEditor = namesEditor(E.orig.choreographers, null, people);
-      var chUl = chSec.querySelector("ul");
-      if (chUl) chUl.replaceWith(chEditor.el); else chSec.append(chEditor.el);
-      E.lists.choreographers = chEditor.get;
-
-      var pf = side.querySelector("#performers");
-      if (!pf) {
-        pf = el("details", { class: "people people-fold", id: "performers", open: true },
-          el("summary", null, el("h2", { id: "pf-h" }, "Участники ", el("span", { class: "people-n" }))));
-        side.insertBefore(pf, chSec.nextSibling);
-      }
-      pf.open = true;
-      var cntN = pf.querySelector(".people-n");
-      var pfEditor = namesEditor(E.orig.performers, function (l) { if (cntN) cntN.textContent = String(l.length); }, people);
-      var pfUl = pf.querySelector("ul");
-      if (pfUl) pfUl.replaceWith(pfEditor.el); else pf.append(pfEditor.el);
-      E.lists.performers = pfEditor.get;
-
-      var dls = document.getElementById("ed-seasons");
-      if (!dls) { dls = el("datalist", { id: "ed-seasons" }); document.body.append(dls); }
-      clear(dls);
-      seasons.forEach(function (s) { dls.append(el("option", { value: s })); });
-
-      clear(bar);
-      bar.className = "ed-bar is-editing";
-      var status = el("span", { class: "ed-status", text: "Правка включена: меняйте поля и нажмите «Сохранить»." });
-      E.status = status;
-      var saveBtn = el("button", { type: "button", class: "btn btn-s", text: "Сохранить" });
-      saveBtn.addEventListener("click", function () { save(saveBtn); });
-      var pub = el("button", { type: "button", class: "btn btn-ghost btn-s", text: "Обновить сайт", hidden: true });
-      pub.addEventListener("click", function () { publish(pub); });
-      E.pubBtn = pub;
-      bar.append(saveBtn, el("button", { type: "button", class: "btn btn-ghost btn-s", text: "Отмена", onclick: function () { location.reload(); } }), pub, status);
-    }
-
-    function currentValues() {
-      var pf = E.lists.performers ? E.lists.performers() : E.orig.performers.slice();
-      var ch = E.lists.choreographers ? E.lists.choreographers() : E.orig.choreographers.slice();
-      return {
-        title: E.in.title.value.trim(),
-        collective: E.in.collective.value.trim(),
-        concert: E.in.concert.value,
-        season: E.in.season.value.trim(),
-        direction: E.in.direction.value,
-        direction2: E.in.direction2.value,
-        about: E.in.about.value.trim(),
-        performers: pf,
-        choreographers: ch
-      };
-    }
-
-    function save(btn) {
-      var cur = currentValues();
-      if (!cur.title) { note("Название не может быть пустым.", "err"); return; }
-      if (!cur.concert) { note("Выберите концерт — без него правка не уйдёт.", "err"); return; }
-      var nf = {};
-      function num(k, now, was) { if (String(now) !== String(was == null ? "" : was)) nf[k] = now; }
-      num("title", cur.title, E.orig.title);
-      num("collective", cur.collective, E.orig.collective);
-      num("concert", cur.concert, E.orig.concert);
-      num("direction", cur.direction, E.orig.direction);
-      num("direction2", cur.direction2, E.orig.direction2);
-      num("about", cur.about, E.orig.about);
-      if (cur.performers.join(", ") !== E.orig.performers.join(", ")) nf.performers = cur.performers.join(", ");
-      if (cur.choreographers.join(", ") !== E.orig.choreographers.join(", ")) nf.choreographers = cur.choreographers.join(", ");
-      var cf = {};
-      if (cur.season !== String(E.orig.season || "")) cf.season = cur.season;
-      var con = findConcert(E.data, cur.concert);
-      if (Object.keys(cf).length && !con) cf = {};
-      if (!Object.keys(nf).length && !Object.keys(cf).length) { note("Ничего не изменено — правка не отправлена.", ""); return; }
-
-      btn.disabled = true;
-      note("Сохраняем…", "");
-      var chain = Promise.resolve();
-      if (Object.keys(nf).length) chain = chain.then(function () {
-        return fb.f.addDoc(fcol("edits"), {
-          kind: "number", targetId: nid, fields: nf,
-          uid: state.user.uid, email: state.user.email || "",
-          createdAt: fb.f.serverTimestamp(), status: "new"
-        });
-      });
-      if (Object.keys(cf).length && con) chain = chain.then(function () {
-        return fb.f.addDoc(fcol("edits"), {
-          kind: "concert", targetId: con.id, fields: cf,
-          uid: state.user.uid, email: state.user.email || "",
-          createdAt: fb.f.serverTimestamp(), status: "new"
-        });
-      });
-      chain.then(function () {
-        btn.disabled = false;
-        E.orig.title = cur.title;
-        E.orig.collective = cur.collective;
-        E.orig.concert = cur.concert;
-        E.orig.direction = cur.direction;
-        E.orig.direction2 = cur.direction2;
-        E.orig.season = cur.season;
-        E.orig.about = cur.about;
-        E.orig.performers = cur.performers.slice();
-        E.orig.choreographers = cur.choreographers.slice();
-        if (E.pubBtn && can("build")) E.pubBtn.hidden = false;
-        note(can("build") ? "Сохранено в очередь. Нажмите «Обновить сайт», чтобы правки появились у всех (1–2 минуты)." : "Сохранено в очередь. Сборку запустит администратор — правки появятся у всех после неё.", "ok");
-      }, function (e) {
-        btn.disabled = false;
-        if (isDenied(e)) note("Нет прав на правку: в базе, скорее всего, ещё не опубликованы обновлённые правила.", "err");
-        else note(errText(e), "err");
-      });
-    }
-
-    function publish(btn) {
-      if (!can("build")) { note("Запускать сборку может только администратор.", "err"); return; }
-      if (E.publishing) return;
-      E.publishing = true;
-      btn.disabled = true;
-      note("Запускаем сборку…", "");
-      ghDispatch().then(function (r) {
-        E.publishing = false;
-        btn.disabled = false;
-        if (r === "sent") note("Сборка запущена: обычно 1–2 минуты. Потом обновите страницу — правки будут у всех.", "ok");
-        else if (r === "no-token") note("Нужен токен GitHub: откройте «Правку каталога» (/admin/), блок «Сборка сайта», вставьте токен и сохраните.", "err");
-        else note("Не удалось запустить сборку (" + r + "). Попробуйте ещё раз через минуту.", "err");
-      });
-    }
-
-    /* ---------------------------------------------------------- «Дополнить номер» для зрителя
-       Вошедший пользователь открывает панель прямо на странице номера: люди, описание,
-       фото и видео, репетиции, время, связанные номера и вторая запись концерта.
-       Заявка уходит в submissions; номер и страница остаются на месте. */
-    var U = { open: false, busy: false, data: null, num: null, con: null, orig: null, lists: {}, relRows: [], panel: null, summary: null, status: null, submit: null, consent: null, in: {} };
-    var T_RE = /^\d{1,2}(:\d{1,2}){1,2}$/;
-
-    function splitLinks(v) {
-      if (Array.isArray(v)) return v.map(function (x) { return String(x || "").trim(); }).filter(Boolean);
-      return String(v || "").split(/[\s,;]+/).map(function (s) { return s.trim(); }).filter(Boolean);
-    }
-    function vkHash(u) { var m = String(u || "").match(/[?&]hash=([^&#]+)/); return m ? m[1] : ""; }
-    function parseVk(u) {
-      u = String(u || "").trim();
-      if (!u) return null;
-      var host = /vkvideo\.ru/i.test(u) ? "vkvideo.ru" : "vk.com";
-      var m = u.match(/video(-?\d+)_(\d+)/);
-      if (m) return { oid: m[1], id: m[2], host: host, hash: vkHash(u) };
-      var oid = u.match(/[?&]oid=(-?\d+)/i), vid = u.match(/[?&]id=(\d+)/i);
-      if (oid && vid) return { oid: oid[1], id: vid[1], host: host, hash: vkHash(u) };
-      return null;
-    }
-    function secOf(v) {
-      v = String(v || "").trim();
-      if (!v) return 0;
-      if (/^\d+$/.test(v)) return parseInt(v, 10);
-      var m = v.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
-      if (m) return m[3] != null ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : (+m[1]) * 60 + (+m[2]);
-      m = v.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?$/i);
-      if (m && (m[1] || m[2] || m[3])) return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
-      return 0;
-    }
-    function coverPreview(c) {
-      c = String(c || "").trim();
-      if (/^https?:\/\//i.test(c)) return c;
-      return ROOT + "img/" + encodeURIComponent(nid) + "/cover.webp";
-    }
-    function playerCard(video, start, end, label) {
-      var wrap = el("div", { class: "ue-player" });
-      var raw = String(video || "").trim();
-      if (!raw) {
-        wrap.append(el("p", { class: "add-hint", text: "Ссылки на запись пока нет — поле можно заполнить ниже." }));
-        return wrap;
-      }
-      var pv = parseVk(raw);
-      if (!pv) {
-        wrap.append(el("a", { class: "btn btn-ghost btn-s", href: raw, target: "_blank", rel: "noopener", text: "Открыть запись по ссылке" }));
-        return wrap;
-      }
-      var box = el("div", { class: "ue-frame-box", hidden: true });
-      var btn = el("button", { type: "button", class: "btn btn-s", text: label || ("Смотреть запись" + (start ? " с " + start : "")) });
-      btn.addEventListener("click", function () {
-        if (!box.hidden) { box.hidden = true; btn.textContent = label || "Смотреть запись"; return; }
-        clear(box);
-        var src = "https://" + pv.host + "/video_ext.php?oid=" + encodeURIComponent(pv.oid) + "&id=" + encodeURIComponent(pv.id) +
-          (pv.hash ? "&hash=" + encodeURIComponent(pv.hash) : "") + "&hd=2&autoplay=1&js_api=1&t=" + secOf(start);
-        box.append(el("iframe", {
-          class: "ue-frame", src: src, title: "Запись концерта", loading: "lazy",
-          allow: "autoplay; encrypted-media; fullscreen; picture-in-picture", allowfullscreen: "true"
-        }));
-        box.hidden = false;
-        btn.textContent = "Свернуть запись";
-      });
-      wrap.append(btn, box);
-      if (start || end) wrap.append(el("p", { class: "add-hint", text: "Номер идёт " + (start ? "с " + start : "с начала") + (end ? " до " + end : "") + "." }));
-      return wrap;
-    }
-    function urlList(values, max, ph, addText, hint) {
-      var list = (values || []).slice();
-      var rows = el("div", { class: "ue-rows" });
-      function render() {
-        clear(rows);
-        if (!list.length) rows.append(el("p", { class: "add-hint", text: "Пока пусто." }));
-        list.forEach(function (v, i) {
-          var inp = el("input", { class: "add-in ue-url", type: "text", placeholder: ph });
-          inp.value = v || "";
-          inp.addEventListener("input", function () { list[i] = inp.value; if (U.touch) U.touch(); });
-          rows.append(el("div", { class: "ue-row" }, inp,
-            el("button", {
-              type: "button", class: "add-rel-x", title: "Убрать", "aria-label": "Убрать ссылку", text: "×",
-              onclick: function () { list.splice(i, 1); render(); if (U.touch) U.touch(); }
-            })));
-        });
-      }
-      render();
-      var addBtn = el("button", { type: "button", class: "btn btn-ghost btn-s", text: addText || "+ Добавить ссылку" });
-      addBtn.addEventListener("click", function () {
-        if (list.length >= max) { toast("Можно добавить не больше " + max + "."); return; }
-        list.push("");
-        render();
-        var inputs = rows.querySelectorAll(".ue-url");
-        if (inputs.length) inputs[inputs.length - 1].focus();
-      });
-      var wrap = el("div", { class: "ue-urls" }, rows, addBtn, hint ? el("p", { class: "add-hint", text: hint }) : null);
-      return { el: wrap, get: function () { return list.map(function (v) { return String(v || "").trim(); }).filter(Boolean); } };
-    }
-    function timeInput(val, label) {
-      var inp = el("input", { class: "add-in", type: "text", inputmode: "numeric", placeholder: "0:02:10", "aria-label": label, autocomplete: "off" });
-      inp.value = val || "";
-      inp.addEventListener("input", function () { if (U.touch) U.touch(); });
-      return inp;
-    }
-    function authorFor() {
-      var u = state.user || {}, page = "";
-      try { if (u.uid && approvedPids().length) page = ownPageUrl(); } catch (e) { page = ""; }
-      return {
-        name: String(myName() || "").slice(0, 100),
-        email: String(u.email || "").slice(0, 200),
-        nick: String(nicks[u.uid] || "").slice(0, 60),
-        links: String(page || "").slice(0, 400)
-      };
-    }
-    function userMissing(n) {
-      var out = [];
-      if (!String(n.collective || "").trim()) out.push("нет коллектива");
-      if (!String(n.performers || "").trim()) out.push("нет участников");
-      if (!String(n.choreographers || "").trim()) out.push(OFFSTAGE ? "нет замыкающих" : "нет постановщиков");
-      if (!OFFSTAGE && !String(n.start || "").trim() && !String(n.end || "").trim()) out.push("нет времени");
-      if (!n.hasCover && !String(n.cover || "").trim()) out.push("нет обложки");
-      if (!String(n.about || "").trim()) out.push("нет описания");
-      if (!splitLinks(n.photos).length) out.push("нет фото");
-      if (!String(n.video || "").trim()) out.push("нет видео");
-      if (!splitLinks(n.rehearsal).length) out.push("нет репетиций");
-      if (!(n.related || []).length) out.push("нет связанных номеров");
-      return out;
-    }
-
-    function enterUser() {
-      if (U.busy || U.open || E.open) return;
-      U.busy = true;
-      loadData().then(function (d) {
-        U.busy = false;
-        var num = null, list = (d.numbers || []);
-        for (var i = 0; i < list.length; i++) if (list[i].id === nid) { num = list[i]; break; }
-        if (!num) { toast("Номера нет в данных для дополнения. Обновите страницу после ближайшей сборки."); return; }
-        U.data = d; U.num = num; U.con = findConcert(d, num.concert || "");
-        U.orig = {
-          title: num.title || "",
-          concert: num.concert || "",
-          collective: num.collective || "",
-          about: num.about || "",
-          cover: num.cover || "",
-          video: num.video || "",
-          photos: splitLinks(num.photos),
-          rehearsal: splitLinks(num.rehearsal),
-          start: num.start || "",
-          end: num.end || "",
-          video2: (U.con && U.con.video2) || "",
-          start2: num.start2 || "",
-          end2: num.end2 || "",
-          related: (num.related || []).slice(0, 3).map(function (r) {
-            return r && r.id ? { id: r.id, caption: r.caption || "" } : { id: String(r || ""), caption: "" };
-          }),
-          performers: splitNames(num.performers),
-          choreographers: splitNames(num.choreographers)
-        };
-        buildUser(d);
-      }, function () { U.busy = false; toast("Не удалось загрузить данные. Проверьте соединение и обновите страницу."); });
-    }
-
-    function buildUser(d) {
-      U.open = true;
-      document.body.classList.add("is-number-edit");
-      var people = (d.people || []).map(function (p) { return p && p.name; }).filter(Boolean);
-      var con = U.con, orig = U.orig;
-      var panel = el("div", { class: "ue", id: "ue" });
-      U.panel = panel;
-      var anchor = mainEl.querySelector("#stage");
-      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(panel, anchor.nextSibling);
-      else mainEl.append(panel);
-
-      var miss = userMissing(U.num);
-      var missBox = el("div", { class: "ue-miss" }, el("span", { class: "ue-miss-t", text: "Чего не хватает:" }));
-      if (miss.length) miss.forEach(function (t) { missBox.append(el("span", { class: "ue-miss-i", text: t })); });
-      else missBox.append(el("span", { class: "ue-miss-ok", text: "всё основное на месте — можно уточнить детали" }));
-
-      var head = el("section", { class: "ue-head" },
-        el("p", { class: "ue-kicker", text: "Дополнение номера" }),
-        el("h2", { class: "ue-title", text: "Дополнить «" + orig.title + "»" }),
-        el("p", { class: "ue-lead", text: "Меняйте только то, что знаете. Заявку проверит администратор: номер останется на месте, а страница обновится после публикации." }),
-        el("p", { class: "ue-meta", text: "Фото и видео попадут на страницу номера и в концерт «" + (con ? cName(con) : (orig.title || "без концерта")) + "»." }),
-        missBox,
-        el("button", { type: "button", class: "btn btn-ghost btn-s ue-back", text: "Вернуться к номеру", onclick: function () { location.reload(); } }));
-
-      var concertSrc = (con && con.video) || "";
-      var playSec = el("section", { class: "add-media ue-sec", id: "ue-concert" },
-        el("h3", { class: "add-extra-t", text: "Запись концерта" }),
-        el("p", { class: "add-hint", text: "Так номер выглядит в записи концерта. Начало и конец уточняются ниже." }),
-        playerCard(concertSrc, orig.start, orig.end, "Смотреть запись концерта" + (orig.start ? " с " + orig.start : "")));
-
-      var touch = function () { if (U.touch) U.touch(); };
-      var chEditor = namesEditor(orig.choreographers, touch, people);
-      U.lists.choreographers = chEditor.get;
-      var pfEditor = namesEditor(orig.performers, touch, people);
-      U.lists.performers = pfEditor.get;
-      var peopleSec = el("section", { class: "add-media ue-sec", id: "ue-people" },
-        el("h3", { class: "add-extra-t", text: "Люди" }),
-        el("div", { class: "add-field" }, el("span", { class: "add-label", text: OFFSTAGE ? "Замыкающие" : "Постановщики" }), chEditor.el,
-          el("span", { class: "add-hint", text: "Начните вводить имя — с трёх букв откроется поиск по людям каталога." })),
-        el("div", { class: "add-field" }, el("span", { class: "add-label", text: OFFSTAGE ? "Участники направления" : "Участники" }), pfEditor.el));
-
-      var collInp = el("input", { class: "add-in", type: "text", placeholder: "Например: Limerence", "aria-label": "Коллектив" });
-      collInp.value = orig.collective;
-      var aboutTa = el("textarea", { class: "add-in add-area", rows: "4", placeholder: "Что важно знать зрителю: как проходит номер, откуда музыка.", "aria-label": "Описание" });
-      aboutTa.value = orig.about;
-      U.in.collective = collInp; U.in.about = aboutTa;
-      var aboutSec = el("section", { class: "add-media ue-sec", id: "ue-about" },
-        el("h3", { class: "add-extra-t", text: "Название и описание" }),
-        el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Коллектив" }), collInp,
-          el("span", { class: "add-hint", text: "Сольный номер — оставьте пустым." })),
-        el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Описание" }), aboutTa));
-
-      var coverInp = el("input", { class: "add-in", type: "text", placeholder: "https://… (ссылка на картинку)", "aria-label": "Обложка" });
-      coverInp.value = /^https?:\/\//i.test(orig.cover) ? orig.cover : "";
-      var coverImg = el("img", { class: "ue-cover-prev", src: coverPreview(orig.cover), alt: "Текущая обложка номера", loading: "eager" });
-      coverImg.addEventListener("error", function () {
-        coverImg.hidden = true;
-        if (coverImg.parentNode && coverImg.parentNode.classList) coverImg.parentNode.classList.add("ue-cover-empty");
-      });
-      var videoInp = el("input", { class: "add-in", type: "text", placeholder: "https://vk.com/video…", "aria-label": "Видео номера" });
-      videoInp.value = orig.video;
-      U.in.cover = coverInp; U.in.video = videoInp;
-      var photosList = urlList(orig.photos, 12, "https://…", "+ Добавить фото", "До 12 ссылок. Первое фото станет первым в блоке «Фото номера».");
-      U.photos = photosList;
-      var mediaSec = el("section", { class: "add-media ue-sec", id: "ue-media" },
-        el("h3", { class: "add-extra-t", text: "Фото и видео" }),
-        el("div", { class: "ue-cover-row" }, coverImg,
-          el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Обложка" }), coverInp,
-            el("span", { class: "add-hint", text: "Новая ссылка заменит обложку. Пусто — оставить как есть." }))),
-        el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Видео номера" }), videoInp,
-          el("span", { class: "add-hint", text: "Запись репетиции или другая запись. Показывается поверх обложки." })),
-        el("div", { class: "add-field" }, el("span", { class: "add-label", text: "Фото номера" }), photosList.el));
-
-      var rehList = urlList(orig.rehearsal, 6, "https://…", "+ Добавить репетицию", "Ссылки на репетиции — до 6. Появятся в «Доп. материалах» номера.");
-      U.rehearsal = rehList;
-      var rehSec = el("section", { class: "add-media ue-sec", id: "ue-reh" },
-        el("h3", { class: "add-extra-t", text: "Репетиции" }),
-        el("p", { class: "add-hint", text: "Если репетиция выложена отдельно, вставьте ссылку — она появится в материалах номера." }),
-        rehList.el);
-
-      var startInp = timeInput(orig.start, "Начало номера"), endInp = timeInput(orig.end, "Конец номера");
-      U.in.start = startInp; U.in.end = endInp;
-      var timeSec = el("section", { class: "add-media ue-sec", id: "ue-time" },
-        el("h3", { class: "add-extra-t", text: "Время в записи концерта" }),
-        el("p", { class: "add-hint", text: "Когда номер начинается и заканчивается в основной записи. Формат: 0:02:10 или 2:10." }),
-        el("div", { class: "add-grid add-time-row" },
-          el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Начало" }), startInp),
-          el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Конец" }), endInp)));
-
-      var relBox = el("div", { class: "add-rel" });
-      var relSec = el("section", { class: "add-media ue-sec", id: "ue-rel" },
-        el("h3", { class: "add-extra-t", text: "Связанные номера" }),
-        relBox,
-        el("p", { class: "add-hint", text: "До трёх номеров: другое исполнение, продолжение или подтанцовка. Подпись станет заголовком блока." }));
-      function numTitle(id) {
-        var arr = d.numbers || [];
-        for (var i = 0; i < arr.length; i++) if (arr[i].id === id) return arr[i].title || id;
-        return id;
-      }
-      function addKnownRel(r) {
-        var cap = el("input", { class: "add-in", type: "text", maxlength: "120", placeholder: "Почему связаны — заголовок блока" });
-        cap.value = r.caption || "";
-        cap.addEventListener("input", function () { if (U.touch) U.touch(); });
-        var row = el("div", { class: "add-rel-row ue-rel-known" },
-          el("div", { class: "add-rel-pick" },
-            el("span", { class: "add-label", text: "Связанный номер" }),
-            el("p", { class: "ue-rel-title", text: numTitle(r.id) }),
-            el("span", { class: "add-hint", text: "Связка уже есть; можно изменить подпись." })),
-          el("label", { class: "add-rel-cap-box" }, el("span", { class: "add-label", text: "Подпись (необязательно)" }), cap));
-        row._relId = r.id;
-        row._relOrig = r.caption || "";
-        row._relCap = function () { return String(cap.value || "").trim().slice(0, 120); };
-        U.relRows.push(row);
-        relBox.append(row);
-      }
-      (orig.related || []).forEach(addKnownRel);
-      function addNewRel() {
-        if (U.relRows.length >= 3) { toast("Можно добавить не больше трёх связанных номеров."); return; }
-        var others = (d.numbers || []).filter(function (x) { return x.id !== nid; });
-        var pickedId = "";
-        var picked = el("button", { type: "button", class: "add-rel-picked", hidden: true });
-        var inp = el("input", { class: "add-in add-rel-search", type: "search", placeholder: "Название или коллектив" });
-        var list = el("ul", { class: "add-rel-list", hidden: true });
-        var cap = el("input", { class: "add-in", type: "text", maxlength: "120", placeholder: "Почему связаны — заголовок блока" });
-        function byId(id) { return others.filter(function (x) { return x.id === id; })[0] || null; }
-        function paintPicked() {
-          picked.hidden = !pickedId;
-          if (!pickedId) { picked.textContent = ""; return; }
-          var x = byId(pickedId);
-          picked.textContent = "✓ " + (x ? (x.title || x.id) : pickedId) + " — нажмите, чтобы сменить";
-        }
-        function renderList(q) {
-          clear(list);
-          var nq = norm(q);
-          var found = others.filter(function (x) {
-            return !nq || norm((x.title || "") + " " + (x.collective || "") + " " + (x.concert || "")).indexOf(nq) >= 0;
-          }).slice(0, 8);
-          list.append(el("li", { class: "add-rel-empty", text: found.length ? "Выберите номер:" : "Ничего не нашлось — попробуйте другое слово." }));
-          found.forEach(function (x) {
-            list.append(el("li", null, el("button", { type: "button", class: "add-rel-opt",
-              onclick: function () { pickedId = x.id; inp.value = ""; list.hidden = true; paintPicked(); if (U.touch) U.touch(); }
-            }, el("b", { text: x.title || "Без названия" }),
-              el("span", { text: [x.collective, x.concert, x.direction].filter(Boolean).join(" · ") }))));
-          });
-        }
-        inp.addEventListener("focus", function () { renderList(inp.value); list.hidden = false; });
-        inp.addEventListener("input", function () { renderList(inp.value); list.hidden = false; });
-        inp.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 160); });
-        picked.addEventListener("click", function () { pickedId = ""; paintPicked(); inp.focus(); if (U.touch) U.touch(); });
-        cap.addEventListener("input", function () { if (U.touch) U.touch(); });
-        var s = el("div", { class: "add-rel-pick" },
-          el("span", { class: "add-label", text: "Связанный номер" }), picked, inp, list);
-        var row = el("div", { class: "add-rel-row" }, s,
-          el("label", { class: "add-rel-cap-box" }, el("span", { class: "add-label", text: "Подпись (необязательно)" }), cap),
-          el("button", { type: "button", class: "add-rel-x", "aria-label": "Убрать связку", text: "×",
-            onclick: function () { row.remove(); U.relRows = U.relRows.filter(function (x) { return x !== row; }); if (U.touch) U.touch(); } }));
-        row._relId = function () { return pickedId; };
-        row._relCap = function () { return String(cap.value || "").trim().slice(0, 120); };
-        row._relOrig = null;
-        U.relRows.push(row);
-        relBox.append(row);
-      }
-      var addRelBtn = el("button", { type: "button", class: "btn btn-ghost btn-s", text: "+ Добавить связанный номер" });
-      addRelBtn.addEventListener("click", addNewRel);
-      relSec.insertBefore(addRelBtn, relSec.lastChild);
-
-      var v2 = el("input", { class: "add-in", type: "text", placeholder: "https://vk.com/video…", "aria-label": "Вторая запись" });
-      v2.value = orig.video2;
-      var v2s = timeInput(orig.start2, "Начало во второй записи"), v2e = timeInput(orig.end2, "Конец во второй записи");
-      U.in.video2 = v2; U.in.start2 = v2s; U.in.end2 = v2e;
-      var v2Slot = el("div", { class: "ue-player-slot" });
-      function refreshV2() { clear(v2Slot); v2Slot.append(playerCard(v2.value, v2s.value, v2e.value, "Смотреть вторую запись")); }
-      v2.addEventListener("change", refreshV2);
-      v2s.addEventListener("change", refreshV2);
-      v2e.addEventListener("change", refreshV2);
-      refreshV2();
-      var more = el("details", { class: "add-more ue-more" },
-        el("summary", { text: "Вторая запись концерта — нужна редко" }),
-        el("div", { class: "add-more-body" },
-          el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Ссылка на вторую запись" }), v2,
-            el("span", { class: "add-hint", text: "Если концерт выложен ещё раз отдельным видео." })),
-          el("div", { class: "add-grid add-time-row" },
-            el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Начало" }), v2s),
-            el("label", { class: "add-field" }, el("span", { class: "add-label", text: "Конец" }), v2e)),
-          v2Slot));
-
-      var sumSec = el("section", { class: "add-send", id: "ue-summary" });
-      var sumList = el("ul", { class: "add-send-list" });
-      var sumNote = el("p", { class: "add-hint" });
-      U.summary = sumList;
-      sumSec.append(el("h3", { class: "add-send-t", text: "Что отправится" }), sumList, sumNote);
-
-      var consent = el("label", { class: "legal-check" },
-        el("input", { type: "checkbox", name: "consent", required: "required" }),
-        el("span", null, "Принимаю ", el("a", { href: ROOT + "terms/", target: "_blank", rel: "noopener", text: "Пользовательским соглашением" }),
-          " и даю согласие на обработку данных по ", el("a", { href: ROOT + "privacy/", target: "_blank", rel: "noopener", text: "Политикой обработки персональных данных" }), "."));
-      U.consent = consent.querySelector("input");
-      var status = el("span", { class: "msg", role: "status" });
-      U.status = status;
-      var submit = el("button", { type: "submit", class: "btn", text: "Отправить заявку" });
-      U.submit = submit;
-      var form = el("form", { class: "ue-form" },
-        sumSec, consent,
-        el("div", { class: "add-actions" }, submit, status,
-          el("button", { type: "button", class: "btn btn-ghost", text: "Отмена", onclick: function () { location.reload(); } })));
-
-      function setStatus(msg, err) { status.className = "msg" + (err ? " msg-err" : ""); status.textContent = msg; }
-      function origFor(k) { return orig[k]; }
-      function collect() {
-        var fields = {}, extra = {}, labels = {};
-        function put(k, now, label, bucket) {
-          if (String(now == null ? "" : now) === String(origFor(k) == null ? "" : origFor(k))) return;
-          if (!String(now || "").trim() && k !== "photos") return;
-          bucket[k] = String(now || "");
-          labels[k] = label;
-        }
-        put("collective", collInp.value.trim(), "Коллектив", fields);
-        put("about", aboutTa.value.trim(), "Описание", fields);
-        put("cover", coverInp.value.trim(), "Обложка", fields);
-        put("video", videoInp.value.trim(), "Видео номера", fields);
-        var pf = U.lists.performers().join(", "), ch = U.lists.choreographers().join(", ");
-        if (pf !== orig.performers.join(", ")) { fields.performers = pf; labels.performers = "Участники"; }
-        if (ch !== orig.choreographers.join(", ")) { fields.choreographers = ch; labels.choreographers = OFFSTAGE ? "Замыкающие" : "Постановщики"; }
-        var photos = U.photos.get();
-        if (photos.join(", ") !== orig.photos.join(", ")) { fields.photos = photos.join(", "); labels.photos = "Фото номера"; }
-        put("start", startInp.value.trim(), "Начало", fields);
-        put("end", endInp.value.trim(), "Конец", fields);
-        put("start2", v2s.value.trim(), "Начало второй записи", fields);
-        put("end2", v2e.value.trim(), "Конец второй записи", fields);
-        var reh = U.rehearsal.get();
-        if (reh.join(", ") !== orig.rehearsal.join(", ")) { extra.rehearsal = reh; labels.rehearsal = "Репетиции"; }
-        var v2v = v2.value.trim();
-        if (v2v && v2v !== orig.video2) { extra.video2 = v2v; labels.video2 = "Вторая запись"; }
-        var rels = [];
-        U.relRows.forEach(function (row) {
-          var id = typeof row._relId === "function" ? row._relId() : row._relId;
-          if (!id) return;
-          var cap = row._relCap();
-          if (row._relOrig != null && cap === row._relOrig) return;
-          rels.push({ id: id, caption: cap, known: row._relOrig != null });
-        });
-        if (rels.length) { extra.related = rels; labels.related = "Связанные номера"; }
-        return { fields: fields, extra: extra, labels: labels };
-      }
-      function paintSummary() {
-        var c = collect();
-        clear(sumList);
-        var keys = Object.keys(c.labels);
-        keys.forEach(function (k) {
-          var v = c.fields[k] != null ? c.fields[k] : c.extra[k];
-          var text = Array.isArray(v) ? (v.length + " шт.") : String(v);
-          sumList.append(el("li", { class: "add-send-row" },
-            el("span", { class: "add-send-k", text: c.labels[k] }),
-            el("span", { class: "add-send-v", text: text.length > 90 ? text.slice(0, 90) + "…" : text })));
-        });
-        sumList.hidden = !keys.length;
-        var who = authorFor();
-        sumNote.textContent = keys.length
-          ? "Отправится от имени " + (who.name || "вас") + " (" + (who.email || "почта аккаунта") + "). Администратор проверит и опубликует."
-          : "Пока ничего не изменено — заполните поля выше.";
-      }
-      U.touch = paintSummary;
-      panel.addEventListener("input", paintSummary);
-      panel.addEventListener("change", paintSummary);
-      setTimeout(paintSummary, 30);
-
-      function validate(c) {
-        var all = [];
-        ["cover", "video", "video2"].forEach(function (k) { if (c.fields[k]) all.push(c.fields[k]); });
-        if (c.extra.video2) all.push(c.extra.video2);
-        (U.photos.get()).forEach(function (u) { all.push(u); });
-        (c.extra.rehearsal || []).forEach(function (u) { all.push(u); });
-        for (var i = 0; i < all.length; i++) if (!/^https?:\/\/\S+$/i.test(all[i])) return "Ссылка должна начинаться с http:// или https://: " + all[i];
-        if (U.photos.get().length > 12) return "Фото номера — не больше 12 ссылок.";
-        if ((c.extra.rehearsal || []).length > 6) return "Репетиций — не больше 6 ссылок.";
-        var times = [["start", "Начало"], ["end", "Конец"], ["start2", "Начало второй записи"], ["end2", "Конец второй записи"]];
-        for (var j = 0; j < times.length; j++) if (c.fields[times[j][0]] && !T_RE.test(c.fields[times[j][0]])) return times[j][1] + ": нужен формат 0:02:10 или 2:10.";
-        var s = c.fields.start || orig.start, e = c.fields.end || orig.end;
-        if (s && e && secOf(e) <= secOf(s)) return "Конец номера должен быть позже начала.";
-        var s2 = c.fields.start2 || orig.start2, e2 = c.fields.end2 || orig.end2;
-        if (s2 && e2 && secOf(e2) <= secOf(s2)) return "Конец второй записи должен быть позже начала.";
-        var curVideo = c.fields.video || orig.video, curCover = c.fields.cover || orig.cover || U.num.hasCover;
-        if (curVideo && !curCover) return "Видео показывается поверх обложки: сначала добавьте обложку.";
-        if ((c.extra.related || []).some(function (r) { return r.id === nid; })) return "Нельзя связать номер с ним же.";
-        if (collInp.value.trim().length > 200) return "Коллектив слишком длинный.";
-        if (aboutTa.value.trim().length > 4000) return "Описание слишком длинное.";
-        return "";
-      }
-      function showDone() {
-        clear(panel);
-        panel.append(el("section", { class: "ue-head ue-done" },
-          el("p", { class: "ue-kicker", text: "Готово" }),
-          el("h2", { class: "ue-title", text: "Заявка отправлена" }),
-          el("p", { class: "ue-lead", text: can("submissions") ? "У вас есть право принимать заявки: правка уйдёт в таблицу при ближайшей сборке." : "Администратор проверит дополнение и обновит страницу номера." }),
-          el("div", { class: "ue-actions" },
-            el("button", { type: "button", class: "btn", text: "Вернуться к номеру", onclick: function () { location.reload(); } }),
-            el("a", { class: "btn btn-ghost", href: ROOT, text: "На главную" }))));
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      }
-      function sendUser() {
-        if (U.busy) return;
-        var c = collect();
-        var err = validate(c);
-        if (err) { setStatus(err, true); return; }
-        if (!Object.keys(c.fields).length && !Object.keys(c.extra).length) { setStatus("Ничего не изменено — заполните хотя бы одно поле.", true); return; }
-        if (!U.consent.checked) { setStatus("Поставьте галочку согласия — без неё заявка не уйдёт.", true); return; }
-        U.busy = true;
-        U.submit.disabled = true;
-        setStatus("Отправляем заявку…");
-        var who = authorFor();
-        var base = {
-          targetId: nid, number: orig.title, concert: orig.concert || "",
-          authorName: who.name || "Пользователь", authorEmail: who.email,
-          authorNick: who.nick, authorLinks: who.links, uid: state.user.uid,
-          createdAt: fb.f.serverTimestamp(), status: "new"
-        };
-        var jobs = [];
-        if (Object.keys(c.fields).length) jobs.push(fb.f.addDoc(fcol("submissions"), Object.assign({}, base, { kind: "number", fields: c.fields })));
-        if (Object.keys(c.extra).length) jobs.push(fb.f.addDoc(fcol("submissions"), Object.assign({}, base, { kind: "number-extra", fields: c.extra })));
-        Promise.all(jobs).then(function () {
-          U.busy = false;
-          try { cdrop("user:reqs:" + state.user.uid); } catch (e) { }
-          toast("Заявка отправлена.");
-          showDone();
-        }, function (e) {
-          U.busy = false;
-          U.submit.disabled = false;
-          setStatus(isDenied(e) ? "Нет прав на отправку: в базе, скорее всего, ещё не опубликованы обновлённые правила." : errText(e), true);
-        });
-      }
-      form.addEventListener("submit", function (e) { e.preventDefault(); sendUser(); });
-      panel.append(head, playSec, peopleSec, aboutSec, mediaSec, rehSec, timeSec, relSec, more, form);
-      panel.scrollIntoView({ block: "start", behavior: "smooth" });
-    }
-
-    /* «Дополнить номер»: вошедшему открываем панель на месте, гостю оставляем переход на /add/. */
-    Array.prototype.forEach.call(document.querySelectorAll("[data-inline-add]"), function (a) {
-      a.addEventListener("click", function (e) {
-        if (!state.ready || !state.user) return;
-        e.preventDefault();
-        if (adminOn()) { enter(); return; }
-        enterUser();
-      });
-    });
-
-    views.push(drawBar);
-    drawBar();
+  // Код дополнительных страниц загружаем после проверки роли или явного действия.
+  function myNameForForm(uid) { return nicks[uid]; }
+  function moduleContext() {
+    return { ROOT, can, cdrop, clear, el, errText, fb, fcol, fdoc, isDenied, loadCatalogForm, myName, norm, state, toast, views,
+      approveClaim, emptyState, errorState, isStaff, loadMe, loadingState, normPerms, recountBuzz, recountWhen, refreshViews,
+      signInPrompt, tsMs, approvedPids, ghDispatch, myNameForForm, ownPageUrl, plural, OFFSTAGE, namesEditor };
   }
-
-  /* ------------------------------------------------------------ дополнение номера
-     Страница /add/. Любой вошедший может предложить дополнение к номеру: коллектив,
-     участники, постановщики, время, обложка, описание. Заявка уходит документом в
-     submissions/{id}; администратор принимает её в /admin/, после чего сборка на GitHub
-     переносит поля в Google Таблицу (tools/apply_edits.py) и сайт пересобирается. */
-  function initAdd() {
-    var box = document.getElementById("add");
-    if (!box) return;
-
-    var OFFSTAGE = ["SMM", "Сценарка", "Админка", "Декор", "Рабы сцены", "Футажи"];
-    var CTYPES = [["auto", "Определим по названию"], ["gala", "Гала-концерт"], ["debut", "Дебют"], ["vesna", "Весна"], ["lavash", "Лаваш / летняя Студвесна"]];
-    var FIELDS = [
-      { k: "collective", label: "Коллектив", ph: "Например: Limerence", hint: "Сольный номер — оставьте пустым." },
-      { k: "performers", label: "Участники", type: "area", hint: "Через запятую, имена так же, как на странице человека: Алиев Марат, Куницына Арина." },
-      { k: "choreographers", label: "Постановщики", type: "area", hint: "Через запятую." },
-      { k: "about", label: "Описание", type: "area", hint: "Как проходит номер, откуда музыка — что важно знать зрителю." }
-    ];
-    var MEDIA_FIELDS = [
-      { k: "cover", label: "Обложка", ph: "ссылка на картинку", hint: "Только ссылка — файл загружать не нужно. Обложка идёт первой на странице номера: без неё видео не показывается." },
-      { k: "photos", label: "Фото номера", type: "area", rows: 2, hint: "Ссылки на фотографии через запятую — до 12 штук. Появятся блоком «Фото номера»." },
-      { k: "video", label: "Видео номера", ph: "https://…", hint: "Запись репетиции или любая другая запись. Показывается поверх обложки — сначала фото, потом видео. Пусто — номер идёт из основной концертной записи по таймкоду выше." }
-    ];
-    var D = { data: null, dataErr: false, mode: "", team: false, qc: "", qcOpen: false, numsOpen: true, concert: "", cur: null, busy: false, done: false, patchId: "" };
-    var MODES = {
-      concert: ["Добавить концерт", "≈ 1 минута", "Название, дата, ссылка на запись, описание и обложка. Концерт появится в каталоге."],
-      number: ["Добавить номер или команду направления", "≈ 2 минуты", "Новый номер к концерту или команда внесценического направления: SMM, сценарка, админка, декор, рабы сцены, футажи."],
-      patch: ["Дополнить номер или работу направления", "≈ 2 минуты", "Дописать участников, постановщиков или замыкающих, время, обложку и описание — к номеру концерта или к работе внесценического направления."]
-    };
-    function modeNow() {
-      var h = String(location.hash || "").replace("#", "");
-      if (h.indexOf("patch=") === 0) { D.patchId = decodeURIComponent(h.slice(6)); return "patch"; }
-      if (h === "concert" || h === "patch") return h;
-      if (h === "number" || h === "team") return "number";
-      return "";
+  function initOptionalPages() {
+    var admin = document.getElementById("admin"), add = document.getElementById("add");
+    var number = document.querySelector(".number-main");
+    if (!admin && !add && !number) return;
+    var script = document.querySelector('script[src*="/social.js"],script[src^="social.js"]');
+    var version = script ? new URL(script.src).search : "";
+    var jobs = {}, identity = "", checked = "";
+    function current() {
+      return state.user ? JSON.stringify([state.user.uid, state.role, state.perms]) : "";
     }
-    function goMode(m, team) {
-      D.mode = m;
-      D.team = !!team;
-      D.done = false;
-      D.busy = false;
-      try { history.replaceState(null, "", "#" + (m === "number" && team ? "team" : m || "add")); } catch (e) { }
-      draw();
-    }
-
-    function loadData() {
-      return loadCatalogForm(false).then(function (d) { D.data = d; D.dataErr = false; }, function (e) { D.dataErr = true; console.error(e); });
-    }
-    function concerts() { return (D.data && D.data.concerts) || []; }
-    function allNumbers() { return (D.data && D.data.numbers) || []; }
-    function numbersOf(name) { return allNumbers().filter(function (n) { return !name || n.concert === name; }); }
-    function concertByName(name) { var c = concerts().filter(function (x) { return x.name === name; })[0]; return c || null; }
-    function directions() { return (D.data && D.data.directions) || []; }
-    function seasons() {
-      var out = [], known = (D.data && D.data.concerts) || [];
-      known.forEach(function (c) { if (c.season && out.indexOf(c.season) < 0) out.push(c.season); });
-      ["2025–2026", "2026–2027"].forEach(function (s) { if (out.indexOf(s) < 0) out.push(s); });
-      return out;
-    }
-    function has(n, k) { return String(n[k] || "").trim() !== ""; }
-    function missing(n) {
-      var out = [];
-      var off = isOffstageDir(n.direction);
-      if (!has(n, "collective")) out.push("нет коллектива");
-      if (!has(n, "performers")) out.push("нет участников");
-      if (!has(n, "choreographers")) out.push(off ? "нет замыкающих" : "нет постановщиков");
-      if (!off && !has(n, "start") && !has(n, "end")) out.push("нет времени");
-      if (!n.hasCover) out.push("нет обложки");
-      if (!has(n, "about")) out.push("нет описания");
-      return out;
-    }
-    function chips(list, cls) {
-      var w = el("span", { class: "add-badges" });
-      list.forEach(function (t) { w.append(el("span", { class: "add-chip" + (cls ? " " + cls : ""), text: t })); });
-      return w;
-    }
-
-    /* Автор заявки берётся из аккаунта: имя из профиля, почта из входа,
-       ссылка — на страницу пользователя в каталоге (её же видно в таблице). */
-    function authorInfo() {
-      var u = state.user || {};
-      var page = "";
-      try { if (u.uid && approvedPids().length) page = ownPageUrl(); } catch (e) { page = ""; }
-      return {
-        name: String(myName() || "").slice(0, 100),
-        email: String(u.email || "").slice(0, 200),
-        nick: String(nicks[u.uid] || "").slice(0, 60),
-        links: String(page || "").slice(0, 400)
-      };
-    }
-
-    function input(k, ph, opts) {
-      var i = el("input", { class: "add-in", type: "text", placeholder: ph || "" });
-      i.dataset.fk = k;
-      if (opts && opts.mode) i.setAttribute("inputmode", opts.mode);
-      return i;
-    }
-    function area(k, ph, rows) {
-      var t = el("textarea", { class: "add-in add-area", rows: rows || 3, placeholder: ph || "" });
-      t.dataset.fk = k;
-      return t;
-    }
-    function select(k, list, value) {
-      var s = el("select", { class: "add-in" });
-      list.forEach(function (o) { s.append(el("option", { value: o[0], text: o[1] })); });
-      s.dataset.fk = k;
-      if (value != null) s.value = value;
-      return s;
-    }
-    function field(label, control, hint, wide) {
-      return el("label", { class: "add-field" + (wide ? " add-field-wide" : "") },
-        el("span", { class: "add-label", text: label }), control,
-        hint ? el("span", { class: "add-hint", text: hint }) : null);
-    }
-    function collect(form) {
-      var out = {};
-      Array.prototype.forEach.call(form.querySelectorAll("[data-fk]"), function (inp) {
-        out[inp.dataset.fk] = String(inp.value || "").trim();
+    function mount(name, box) {
+      if (jobs[name]) return jobs[name];
+      identity = current();
+      var key = identity;
+      if (box) clear(box).append(loadingState("Загружаем…"));
+      jobs[name] = import("./social-" + name + ".js" + version).then(function (mod) {
+        if (key !== current()) { delete jobs[name]; return; }
+        return mod.default(moduleContext());
+      }).catch(function (e) {
+        delete jobs[name];
+        if (key !== current()) return;
+        console.error(e);
+        if (box) clear(box).append(errorState("Не удалось открыть раздел.", function () { location.reload(); }));
+        else toast("Не удалось загрузить форму. Обновите страницу.");
       });
-      return out;
-    }
-    function formMsg(form, text, isErr) {
-      var m = form.querySelector(".msg");
-      if (!m) return;
-      m.className = "msg" + (isErr ? " msg-err" : "");
-      m.textContent = text;
-    }
-    function busyForm(form, on) {
-      Array.prototype.forEach.call(form.querySelectorAll("button"), function (b) { b.disabled = !!on; });
-    }
-    var TIME_RE = /^\d{1,2}(:\d{1,2}){1,2}$/;
-    var DATE_RE = /^(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})$/;
-    var URL_RE = /^https?:\/\/\S+$/i;
-
-    function subDoc(kind, fields, number, concert, target) {
-      var who = authorInfo();
-      var doc = {
-        kind: kind, targetId: String(target || "new"),
-        number: String(number || "").slice(0, 200), concert: String(concert || "").slice(0, 200),
-        fields: fields,
-        authorName: who.name || "Пользователь",
-        authorEmail: who.email,
-        authorNick: who.nick,
-        authorLinks: who.links,
-        uid: state.user.uid, createdAt: fb.f.serverTimestamp()
-      };
-      if (can("submissions")) {
-        doc.status = "approved";
-        doc.approvedBy = state.user.uid;
-        doc.approvedAt = fb.f.serverTimestamp();
-      } else {
-        doc.status = "new";
-      }
-      return doc;
-    }
-    function afterSubmitMsg() {
-      return "Заявка отправлена. Администратор проверит её и обновит сайт.";
-    }
-    /* Автоматически принятая заявка (у сотрудника есть право принимать) должна сразу уехать
-       в таблицу. На страницах /add/ и /n/ метаданные сборки ещё не загружены — читаем их перед запуском. */
-    function dispatchAfterSubmit() {
-      if (!can("build")) return Promise.resolve("none");
-      var ready = (A.meta && A.meta.ghPat) ? Promise.resolve() : loadMeta();
-      return ready.then(function () { return dispatchBuild(); }, function () { return "fail:meta"; });
-    }
-    function finishSubmit(after) {
-      if (!can("submissions")) { toast(afterSubmitMsg()); after(); return; }
-      if (!can("build")) {
-        toast("Принято автоматически и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
-        after();
-        return;
-      }
-      dispatchAfterSubmit().then(function (res) {
-        toast(res === "sent"
-          ? "Принято автоматически: сборка запущена, сайт обновится через пару минут."
-          : "Принято автоматически и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
-        after();
-      });
-    }
-
-    /* «Что отправится»: живёт под формой и показывает, какие поля уйдут в заявку */
-    function sendSummary(form, labels, opts) {
-      var boxEl = el("section", { class: "add-send" });
-      var list = el("ul", { class: "add-send-list" });
-      var note = el("p", { class: "add-hint" });
-      var who = authorInfo();
-      var keys = Object.keys(labels);
-      function paint() {
-        clear(list);
-        var count = 0;
-        keys.forEach(function (k) {
-          var inp = form.querySelector('[data-k="' + k + '"]') || form.querySelector('[data-fk="' + k + '"]') || form.querySelector('[data-x="' + k + '"]');
-          if (!inp) return;
-          var val = String(inp.value || "").trim();
-          if (!val) return;
-          if (inp.dataset.was !== undefined && val === String(inp.dataset.was || "")) return;
-          count++;
-          list.append(el("li", { class: "add-send-row" },
-            el("span", { class: "add-send-k", text: labels[k] }),
-            el("span", { class: "add-send-v", text: val.length > 90 ? val.slice(0, 90) + "…" : val })));
-        });
-        var rels = form.querySelectorAll(".add-rel-row");
-        if (rels.length) {
-          var changedRels = 0;
-          Array.prototype.forEach.call(rels, function (row) {
-            var rid = row._relId ? row._relId() : "";
-            if (!rid) return;
-            var rcap = row._relCap ? row._relCap() : "";
-            if (!row._relKnown) { changedRels++; return; }
-            if (rcap !== (row._relWas || "")) changedRels++;
-          });
-          if (changedRels) { count++; list.append(el("li", { class: "add-send-row" }, el("span", { class: "add-send-k", text: "Связанные номера" }), el("span", { class: "add-send-v", text: changedRels + " шт." }))); }
-        }
-        list.hidden = !count;
-        note.textContent = count
-          ? "Отправится от имени " + (who.name || "вас") + " (" + (who.email || "почта аккаунта") + "). Администратор проверит и опубликует."
-          : "Пока ничего не изменено — заполните поля выше.";
-      }
-      form.addEventListener("input", paint);
-      form.addEventListener("change", paint);
-      setTimeout(paint, 30);
-      boxEl.append(el("h3", { class: "add-send-t", text: "Что отправится" }), list, note);
-      if (opts && opts.before) boxEl.append(opts.before);
-      return boxEl;
-    }
-
-    function consentRow() {
-      var a1 = el("a", { href: ROOT + "terms/", target: "_blank", rel: "noopener", text: "Пользовательским соглашением" });
-      var a2 = el("a", { href: ROOT + "privacy/", target: "_blank", rel: "noopener", text: "Политикой обработки персональных данных" });
-      return el("label", { class: "legal-check" },
-        el("input", { type: "checkbox", name: "consent", required: true }),
-        el("span", null, "Принимаю ", a1, " и даю согласие на обработку данных по ", a2, "."));
-    }
-
-    function submitNew(kind, fields, form, doneTitle) {
-      if (D.busy) return;
-      D.busy = true;
-      busyForm(form, true);
-      formMsg(form, "Отправляем заявку…");
-      fb.f.addDoc(fcol("submissions"), subDoc(kind, fields, fields.title || "", fields.concert || "")).then(function () {
-        D.busy = false;
-        D.done = true;
-        try { cdrop("user:reqs:" + (state.user && state.user.uid)); } catch (e) { }
-        finishSubmit(function () { draw(doneTitle); });
-      }, function (e) {
-        D.busy = false;
-        busyForm(form, false);
-        formMsg(form, isDenied(e)
-          ? "Нет прав на отправку. Скорее всего, в базе ещё не опубликованы правила — напишите тому, кто ведёт сайт."
-          : errText(e), true);
-      });
-    }
-
-    function none(title, hint, mode, team) {
-      return el("div", { class: "add-done" },
-        el("h2", { class: "add-done-t", text: title }),
-        el("p", { class: "add-hint", text: hint }),
-        el("button", { type: "button", class: "btn", text: "Отправить ещё одну заявку", onclick: function () { D.done = false; D.cur = null; D.concert = ""; goMode(mode || "", team); } }));
-    }
-    function backLink(label) {
-      return el("p", { class: "add-back" },
-        el("button", { type: "button", class: "add-link", text: label, onclick: function () { D.done = false; D.cur = null; goMode(""); } }));
-    }
-
-    /* Иконка направления — та же логика, что в build.py (assets/dir-icons.svg) */
-    function dirIconName(d) {
-      var rules = [["вокально", "note"], ["вокал", "mic"], ["инструмент", "guitar"], ["барабан", "drum"], ["удар", "drum"],
-        ["хореограф", "dance"], ["танц", "dance"], ["театр", "ticket"], ["актер", "star"], ["оригинал", "spiral"],
-        ["smm", "megaphone"], ["сценар", "script"], ["админ", "clipboard"], ["раб", "hammer"], ["декор", "spray"],
-        ["футаж", "video"], ["видео", "video"], ["фото", "photo"]];
-      var k = norm(d);
-      for (var i = 0; i < rules.length; i++) if (k.indexOf(rules[i][0]) >= 0) return rules[i][1];
-      return "star";
-    }
-    function dirField(opts) {
-      opts = opts || {};
-      var chosen = opts.value || "", team = !!opts.team;
-      var box = el("div", { class: "add-dirs" });
-      var hidden = el("input", { type: "hidden", name: "direction", value: chosen });
-      var list;
-      if (team) {
-        list = OFFSTAGE.filter(function (x) { return directions().indexOf(x) >= 0; });
-        if (!list.length) list = OFFSTAGE.slice();
-      } else {
-        var all = directions();
-        var STAGE_ORDER = ["Хореография", "Вокал", "Театр", "Оригинальный жанр", "Инструментал", "Вокально-инструментальное", "Актёрка"];
-        var stage = all.filter(function (d) { return OFFSTAGE.indexOf(d) < 0; })
-          .sort(function (a, b) {
-            var ia = STAGE_ORDER.indexOf(a), ib = STAGE_ORDER.indexOf(b);
-            if (ia < 0) ia = 99; if (ib < 0) ib = 99;
-            return ia - ib || a.localeCompare(b, "ru");
-          });
-        var off = all.filter(function (d) { return OFFSTAGE.indexOf(d) >= 0; });
-        list = stage.concat(off);
-      }
-      list.forEach(function (d) {
-        var ic = el("span", { class: "add-dir-ic", "aria-hidden": "true" });
-        ic.innerHTML = '<svg class="di" aria-hidden="true" focusable="false"><use href="' + ROOT + 'assets/dir-icons.svg#di-' + dirIconName(d) + '"/></svg>';
-        var b = el("button", { type: "button", class: "add-dir" + (chosen === d ? " is-on" : "") }, ic, el("span", { text: d }));
-        b.addEventListener("click", function () {
-          chosen = d; hidden.value = d;
-          Array.prototype.forEach.call(box.querySelectorAll(".add-dir"), function (x) { x.classList.toggle("is-on", x === b); });
-          if (opts.onChange) opts.onChange(d);
-          hidden.dispatchEvent(new Event("change", { bubbles: true }));
-        });
-        box.append(b);
-      });
-      box.append(hidden);
-      if (opts.onChange) opts.onChange(chosen);
-      return el("div", { class: "add-field add-field-wide" },
-        el("span", { class: "add-label", text: "Направление" }),
-        el("p", { class: "add-hint", text: team ? "Внесценические направления." : "Сначала сценические, ниже — внесценические." }),
-        box);
-    }
-    function concertField(hintText) {
-      var picked = "", sec = el("div", { class: "add-field add-field-wide" });
-      var inp = el("input", { class: "add-in add-search", type: "search", placeholder: "Начните вводить: гала, студвесна, 2025" });
-      var hidden = el("input", { type: "hidden", name: "concert", value: "" });
-      var picks = el("div", { class: "add-picks" });
-      function fill() {
-        var q = norm(inp.value), items = concerts().filter(function (c) {
-          return !q || norm((c.name || "") + " " + (c.season || "") + " " + (c.year || "")).indexOf(q) >= 0;
-        }).slice(0, 8);
-        clear(picks);
-        if (!items.length) { picks.append(el("p", { class: "add-pick-empty", text: "Концерт не найден — возможно, его ещё нет в каталоге." })); return; }
-        items.forEach(function (c) {
-          var b = el("button", { type: "button", class: "add-pick" + (picked === c.name ? " is-on" : "") },
-            el("span", { class: "add-pick-t", text: c.name }),
-            el("span", { class: "add-pick-s", text: [c.season, c.year, plural((numbersOf(c.name) || []).length, "номер", "номера", "номеров")].filter(Boolean).join(" · ") }));
-          b.addEventListener("click", function () { picked = c.name; hidden.value = c.name; inp.value = c.name; fill(); });
-          picks.append(b);
-        });
-      }
-      inp.addEventListener("input", function () { picked = ""; hidden.value = ""; fill(); });
-      fill();
-      sec.append(el("span", { class: "add-label", text: "Концерт" }), el("p", { class: "add-hint", text: hintText || "" }), inp, hidden, picks);
-      return sec;
-    }
-    function chooseView() {
-      var wrap = el("div", { class: "add-modes" });
-      [["concert", "Концерт"], ["number", "Номер и команда направления"], ["patch", "Дополнить номер"]].forEach(function (pair) {
-        var m = MODES[pair[0]];
-        wrap.append(el("div", { class: "add-mode" },
-          el("button", { type: "button", class: "add-mode-btn", onclick: function () { goMode(pair[0], false); } },
-            el("span", { class: "add-mode-t", text: m[0] }),
-            el("span", { class: "add-mode-d", text: m[2] }),
-            el("span", { class: "add-mode-m", text: m[1] }))));
-      });
-      return wrap;
-    }
-
-    /* --- новый концерт ------------------------------------------------------------- */
-    function concertFormView() {
-      var wrap = el("div", { class: "add-work" });
-      wrap.append(backLink("← Добавить в каталог"));
-      var form = el("form", { class: "add-form" });
-      var grid = el("div", { class: "add-grid" });
-      var nameF = field("Название концерта", input("topic", "Например: Отель Соблазн"), "Необязательно — если пусто, соберём из типа и сезона.");
-      nameF.classList.add("add-field-wide");
-      grid.append(nameF);
-      grid.append(field("Дата", input("date", "14.05.2026", { mode: "numeric" }), "Можно не заполнять — поставим, когда появятся номера."));
-      grid.append(field("Ссылка на запись в VK", input("video", "https://vk.ru/video-227636138_456239051"), "Нужна ссылка на видео, а не на пост с анонсом. Если записи ещё нет — вставьте ссылку на пост: заменим позже."));
-      grid.append(field("Тип концерта", select("ctype", CTYPES, "auto")));
-      grid.append(field("Сезон", select("season", seasons().map(function (s) { return [s, s]; }), "2025–2026"), "Из типа и сезона соберём название, если не заполнить поле выше."));
-      var seas = seasons().map(function (s) { return [s, s]; });
-
-      grid.append(field("Аватарка", input("cover", "ссылка на картинку"), "Только ссылка — файл загружать не нужно."));
-      grid.append(field("Описание", area("about", "Что это за концерт, для зрителя", 4), "Необязательно.", true));
-      form.append(grid);
-      var more = el("details", { class: "add-more" });
-      more.append(el("summary", { text: "Вторая запись концерта — нужна редко" }));
-      more.append(el("div", { class: "add-more-body" },
-        el("label", { class: "add-field" },
-          el("span", { class: "add-label", text: "Ссылка на вторую запись" }),
-          input("video2", "если есть другая версия записи"),
-          el("span", { class: "add-hint", text: "Например, запись с другой камеры. Обычно не нужна." }))));
-      form.append(more);
-      form.append(sendSummary(form, {
-        topic: "Название", date: "Дата", video: "Ссылка на запись", video2: "Вторая запись",
-        ctype: "Тип концерта", season: "Сезон", cover: "Аватарка", about: "Описание",
-      }));
-      form.append(consentRow());
-      form.append(el("div", { class: "add-actions" },
-        el("button", { type: "submit", class: "btn", text: "Отправить заявку" }),
-        el("span", { class: "msg", role: "status" })));
-      form.addEventListener("submit", function (e) {
-        e.preventDefault();
-        var f = collect(form);
-        var ctypeLabel = "";
-        CTYPES.forEach(function (x) { if (x[0] === f.ctype) ctypeLabel = x[1]; });
-        if (!f.topic) f.topic = (ctypeLabel && f.ctype !== "auto" ? ctypeLabel : "Концерт") + (f.season ? ", " + f.season : "");
-        f.title = f.topic;
-        if (!f.video || !URL_RE.test(f.video)) { formMsg(form, "Нужна ссылка на запись в VK — начните с https://", true); return; }
-        if (f.video2 && !URL_RE.test(f.video2)) { formMsg(form, "Вторая запись тоже должна быть ссылкой.", true); return; }
-        if (f.date && !DATE_RE.test(f.date)) { formMsg(form, "Дата — в виде 14.05.2026.", true); return; }
-        if (f.cover && !URL_RE.test(f.cover) && !/^[^\s/]+\.(jpe?g|png|webp)$/i.test(f.cover)) { formMsg(form, "Обложка — ссылка на картинку.", true); return; }
-        submitNew("concert-new", f, form, "Заявка на концерт отправлена");
-      });
-      wrap.append(form);
-      return wrap;
-    }
-
-    /* --- новый номер или команда направления --------------------------------------- */
-    function numberFormView() {
-      var team = D.team;
-      var wrap = el("div", { class: "add-work" });
-      wrap.append(backLink("← Добавить в каталог"));
-      var tabs = el("div", { class: "add-tabs" },
-        el("button", { type: "button", class: "add-tab" + (team ? "" : " is-on"), text: "Новый номер", onclick: function () { if (team) goMode("number", false); } }),
-        el("button", { type: "button", class: "add-tab" + (team ? " is-on" : ""), text: "Команда направления", onclick: function () { if (!team) goMode("number", true); } }));
-      wrap.append(tabs);
-
-      var conList = concerts().map(function (c) { return [c.name, c.name]; });
-      var dirList = (team ? OFFSTAGE.filter(function (x) { return directions().indexOf(x) >= 0; }) : directions()).map(function (d) { return [d, d]; });
-      if (team && !dirList.length) dirList = OFFSTAGE.map(function (d) { return [d, d]; });
-
-      var form = el("form", { class: "add-form" });
-      var grid = el("div", { class: "add-grid" });
-      if (team) {
-        grid.append(concertField("Команда относится к конкретному концерту."));
-        grid.append(dirField({ team: true }));
-        grid.append(field("Название", input("title", "оставьте пустым — будет «Команда СММ»"), "Можно не заполнять."));
-        grid.append(field("Участники", area("performers", "Алиев Марат, Куницына Арина", 3), "Через запятую.", true));
-        grid.append(field("Замыкающие", area("choreographers", "кто замыкает направление", 2), "Через запятую."));
-        grid.append(field("Описание", area("about", "Чем занимается команда", 3), "Необязательно.", true));
-        grid.append(field("Аватарка", input("cover", "ссылка на картинку"), "Только ссылка."));
-      } else {
-        var labels = {
-          concert: "Концерт", direction: "Направление", title: "Название", collective: "Коллектив",
-          performers: "Участники", choreographers: "Постановщики", start: "Начало", end: "Конец",
-          start2: "Начало 2", end2: "Конец 2", links: "Ссылки", about: "Описание", cover: "Аватарка",
-        };
-        var chLabel = el("span", { class: "add-label", text: "Постановщики" });
-        var chArea = area("choreographers", "ФИО постановщиков", 2);
-        var syncRole = function (d) {
-          var off = isOffstageDir(d);
-          chLabel.textContent = off ? "Замыкающие" : "Постановщики";
-          chArea.placeholder = off ? "кто замыкает направление" : "ФИО постановщиков";
-          labels.choreographers = off ? "Замыкающие" : "Постановщики";
-        };
-        grid.append(concertField("Номер привяжется к этому концерту."));
-        grid.append(dirField({ onChange: syncRole }));
-        grid.append(field("Название номера", input("title", "Например: Ритм сердца")));
-        grid.append(field("Коллектив", input("collective", "Например: Limerence"), "Сольный номер — оставьте пустым."));
-        grid.append(field("Участники", area("performers", "Алиев Марат, Куницына Арина", 3), "Через запятую."));
-        grid.append(el("label", { class: "add-field" }, chLabel, chArea, el("span", { class: "add-hint", text: "Через запятую." })));
-        grid.append(field("Начало", input("start", "0:52:10", { mode: "numeric" }), "Время в записи концерта."));
-        grid.append(field("Конец", input("end", "0:58:10", { mode: "numeric" })));
-        grid.append(field("Начало 2", input("start2", "0:12:30", { mode: "numeric" }), "Если номер есть и во второй записи концерта."));
-        grid.append(field("Конец 2", input("end2", "0:18:40", { mode: "numeric" }), "Можно не заполнять."));
-        grid.append(field("Ссылки", input("links", "трек, группа — через запятую")));
-        grid.append(field("Описание", area("about", "О чём номер, кто автор", 4), "Необязательно.", true));
-        grid.append(field("Аватарка", input("cover", "ссылка на картинку"), "Только ссылка — файл загружать не нужно.", true));
-      }
-      form.append(grid);
-      form.append(sendSummary(form, team ? {
-        concert: "Концерт", direction: "Направление", title: "Название", performers: "Участники",
-        choreographers: "Замыкающие", about: "Описание", cover: "Аватарка",
-      } : labels));
-      form.append(consentRow());
-      form.append(el("div", { class: "add-actions" },
-        el("button", { type: "submit", class: "btn", text: "Отправить заявку" }),
-        el("span", { class: "msg", role: "status" })));
-      form.addEventListener("submit", function (e) {
-        e.preventDefault();
-        var f = collect(form);
-        if (!f.concert) { formMsg(form, "Выберите концерт.", true); return; }
-        if (!f.direction) { formMsg(form, team ? "Выберите направление команды." : "Выберите направление.", true); return; }
-        if (team) {
-          if (!f.performers) { formMsg(form, "Добавьте хотя бы одного участника.", true); return; }
-          if (!f.title) f.title = "Команда " + f.direction;
-        } else if (!f.title) { formMsg(form, "Напишите название номера.", true); return; }
-        if (f.start && !TIME_RE.test(f.start)) { formMsg(form, "Начало — мм:сс или ч:мм:сс.", true); return; }
-        if (f.end && !TIME_RE.test(f.end)) { formMsg(form, "Конец — мм:сс или ч:мм:сс.", true); return; }
-        if (f.start2 && !TIME_RE.test(f.start2)) { formMsg(form, "Начало во второй записи — мм:сс или ч:мм:сс.", true); return; }
-        if (f.end2 && !TIME_RE.test(f.end2)) { formMsg(form, "Конец во второй записи — мм:сс или ч:мм:сс.", true); return; }
-        if (f.cover && !URL_RE.test(f.cover) && !/^[^\s/]+\.(jpe?g|png|webp)$/i.test(f.cover)) { formMsg(form, "Обложка — ссылка на картинку.", true); return; }
-        submitNew(team ? "team" : "number-new", f, form, team ? "Заявка на команду направления отправлена" : "Заявка на новый номер отправлена");
-      });
-      wrap.append(form);
-      return wrap;
-    }
-
-    /* --- «Дополнить номер»: поиск концерта, выбор номера, правка полей ---------------- */
-    function stepHead(num, title, hint) {
-      return el("div", { class: "add-step-head" },
-        el("span", { class: "add-step-num", text: num }),
-        el("h2", { class: "add-step-title", text: title }),
-        hint ? el("span", { class: "add-step-hint", text: hint }) : null);
-    }
-    function concertPicks() {
-      var q = norm(D.qc);
-      var list = concerts().filter(function (c) { return !q || norm(c.name + " " + (c.season || "") + " " + (c.year || "")).indexOf(q) >= 0; });
-      var ul = el("ul", { class: "add-picks" });
-      if (!list.length) { ul.append(el("li", { class: "add-empty", text: "Ничего не нашлось. Попробуйте год или часть названия." })); return ul; }
-      list.slice(0, 12).forEach(function (c) {
-        var n = numbersOf(c.name).length;
-        var b = el("button", { type: "button", class: "add-pick" + (D.concert === c.name ? " is-on" : ""),
-          onclick: function () { D.concert = c.name; D.cur = null; D.done = false; D.qc = ""; D.qcOpen = false; D.numsOpen = true; draw(); } },
-          el("span", { class: "add-pick-t", text: c.name || "Без названия" }),
-          el("span", { class: "add-pick-s", text: [c.season ? "учебный год " + c.season : "", n ? n + " " + plural(n, "номер", "номера", "номеров") : "номера не заведены"].filter(Boolean).join(" · ") }));
-        ul.append(el("li", null, b));
-      });
-      return ul;
-    }
-    function concertStep() {
-      var sec = el("section", { class: "add-step" });
-      sec.append(stepHead("1", "Концерт", "поиск по названию, году и направлению"));
-      var open = !D.concert || D.qcOpen;
-      if (!open) {
-        sec.append(el("button", { type: "button", class: "add-pick is-on add-pick-single",
-          title: "Нажмите, чтобы выбрать другой концерт",
-          onclick: function () { D.qcOpen = true; draw(); } },
-          el("span", { class: "add-pick-t", text: D.concert }),
-          el("span", { class: "add-pick-s", text: "выбран · нажмите, чтобы изменить" })));
-        sec.append(el("p", { class: "add-open-link" },
-          el("button", { type: "button", class: "add-link", text: "Раскрыть все концерты", onclick: function () { D.qcOpen = true; draw(); } })));
-        return sec;
-      }
-      var inp = el("input", { class: "add-in add-search", type: "search", placeholder: "Например: гала, студвесна, 2025" });
-      inp.value = D.qc;
-      inp.addEventListener("input", function () {
-        D.qc = inp.value;
-        var list = sec.querySelector(".add-picks");
-        if (list) list.replaceWith(concertPicks());
-      });
-      sec.append(inp);
-      sec.append(concertPicks());
-      return sec;
-    }
-    function isOffstageDir(d) { return OFFSTAGE.indexOf(String(d || "")) >= 0; }
-    function works() { return allNumbers().filter(function (n) { return isOffstageDir(n.direction); }); }
-
-    function numberRow(n, extras) {
-      var m = missing(n);
-      var sub = [n.concert, n.direction, n.start ? "с " + n.start : ""].filter(Boolean).join(" · ");
-      return el("li", null, el("button", { type: "button", class: "add-row" + (D.cur && D.cur.id === n.id ? " is-on" : ""),
-        onclick: function () { D.cur = n; D.done = false; D.numsOpen = false; draw(); } },
-        el("span", { class: "add-row-main" },
-          el("b", { class: "add-row-t", text: n.title || "Без названия" }),
-          el("span", { class: "add-row-s", text: sub + (extras ? " · " + extras : "") })),
-        m.length ? chips(m) : el("span", { class: "add-chip add-chip-ok", text: "всё заполнено" })));
-    }
-
-    function numberStep() {
-      var sec = el("section", { class: "add-step" });
-      sec.append(stepHead("2", "Номер или команда направления", "бейджи показывают, чего не хватает"));
-      if (!D.concert) {
-        sec.append(el("p", { class: "add-hint", text: "Сначала выберите концерт — покажем его номера и команды направлений." }));
-        return sec;
-      }
-      if (D.cur && !D.numsOpen) {
-        sec.append(el("p", { class: "add-open-link" },
-          el("button", { type: "button", class: "add-link", text: "Раскрыть номера и команды направлений", onclick: function () { D.numsOpen = true; draw(); } })));
-        return sec;
-      }
-      var list = numbersOf(D.concert);
-      if (list.length) {
-        var ul = el("ul", { class: "add-rows" });
-        list.forEach(function (n) { ul.append(numberRow(n)); });
-        sec.append(ul);
-      } else {
-        sec.append(el("p", { class: "add-hint", text: "У этого концерта пока нет номеров на сайте. Напишите администратору — их добавят." }));
-      }
-      return sec;
-    }
-    function picked() {
-      var n = D.cur;
-      var card = el("article", { class: "add-picked" });
-      var cover;
-      if (n.hasCover) {
-        var src = ROOT + "img/" + encodeURIComponent(n.id) + "/card.webp";
-        cover = el("img", { class: "add-picked-img", src: src, alt: "" });
-      } else {
-        cover = el("button", { type: "button", class: "add-picked-img add-picked-img-empty", text: "нет обложки — добавить",
-          title: "Перейти к обложке, фото и видео",
-          onclick: function () {
-            var media = document.getElementById("add-media");
-            if (!media) return;
-            media.scrollIntoView({ behavior: "smooth", block: "center" });
-            var inp = media.querySelector('[data-k="cover"]');
-            if (inp) setTimeout(function () { inp.focus({ preventScroll: true }); }, 350);
-          } });
-      }
-      var body = el("div", { class: "add-picked-body" },
-        el("h2", { class: "add-picked-t", text: n.title || "Без названия" }),
-        el("p", { class: "add-picked-s", text: [isOffstageDir(n.direction) ? "работа направления" : "", n.direction, n.concert, [n.start, n.end].filter(Boolean).join("–")].filter(Boolean).join(" · ") }));
-      var m = missing(n);
-      if (m.length) body.append(chips(m, "add-chip-warn"));
-      if (n.url) body.append(el("a", { class: "add-link", href: n.url, target: "_blank", rel: "noopener", text: "Открыть страницу на сайте ↗" }));
-      card.append(cover, body);
-      return card;
-    }
-    function patchForm() {
-      var n = D.cur;
-      var c = concertByName(n.concert);
-      var offstage = isOffstageDir(n.direction);
-      var fields = FIELDS;
-      if (offstage) {
-        fields = FIELDS.map(function (f) {
-          return f.k === "choreographers" ? { k: f.k, label: "Замыкающие", type: "area", hint: "Через запятую — кто замыкает направление." } : f;
-        });
-      }
-      var form = el("form", { class: "add-form" });
-      var canTime = !!c && (!!c.video || has(n, "start") || has(n, "end"));
-      if (canTime) {
-        var timing = el("div", { class: "add-timing" });
-        timing.append(
-          el("div", { class: "add-timing-head" },
-            el("b", { text: offstage ? "Время работы в записи концерта" : "Время номера в записи" }),
-            c && c.video ? el("a", { class: "add-link", href: c.video, target: "_blank", rel: "noopener", text: "Открыть запись концерта ↗" }) : null));
-        var row = el("div", { class: "add-time-row" });
-        [["start", "Начало", "0:52:10"], ["end", "Конец", "0:58:10"]].forEach(function (x) {
-          var inp = el("input", { class: "add-in add-time", type: "text", inputmode: "numeric", placeholder: x[2] });
-          inp.dataset.k = x[0]; inp.dataset.was = n[x[0]] || ""; inp.value = n[x[0]] || "";
-          row.append(el("label", { class: "add-field" }, el("span", { class: "add-label", text: x[1] }), inp));
-        });
-        timing.append(row);
-        timing.append(el("p", { class: "add-hint", text: "Включите запись, остановите на начале номера и впишите время: принимаем 0:52:10 и 52:10." }));
-        form.append(timing);
-      }
-
-      function patchGrid(defs) {
-        var grid = el("div", { class: "add-grid" });
-        defs.forEach(function (f) {
-          var inp = f.type === "area"
-            ? el("textarea", { class: "add-in add-area", rows: f.rows || (f.k === "about" ? 4 : 2) })
-            : el("input", { class: "add-in", type: "text", placeholder: f.ph || "" });
-          inp.dataset.k = f.k;
-          inp.dataset.was = n[f.k] || "";
-          inp.value = n[f.k] || "";
-          grid.append(el("label", { class: "add-field" + (f.type === "area" ? " add-field-wide" : "") },
-            el("span", { class: "add-label", text: f.label }), inp,
-            f.hint ? el("span", { class: "add-hint", text: f.hint }) : null));
-        });
-        return grid;
-      }
-
-      form.append(patchGrid(fields));
-
-      var media = el("section", { class: "add-media", id: "add-media" });
-      media.append(el("h3", { class: "add-extra-t", text: "Обложка, фото и видео" }), patchGrid(MEDIA_FIELDS));
-      form.append(media);
-
-      if (c) {
-        var others = allNumbers().filter(function (x) { return x.id !== n.id; })
-          .sort(function (a, b) { return norm(a.title + " " + a.collective + " " + a.concert) < norm(b.title + " " + b.collective + " " + b.concert) ? -1 : 1; });
-
-        function relRow(init) {
-          if (relBox.querySelectorAll(".add-rel-row").length >= 3) return;
-          function refreshSend() {
-            try { form.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) { }
-          }
-          var pickedId = init && init.id ? init.id : "";
-          var pickedCap = init && init.caption ? init.caption : "";
-          var picked = el("button", { type: "button", class: "add-rel-picked", hidden: true });
-          var inp = el("input", { class: "add-in add-rel-search", type: "search", placeholder: "Название или коллектив" });
-          var list = el("ul", { class: "add-rel-list", hidden: true });
-          var cap = el("input", { class: "add-in add-rel-cap", type: "text", maxlength: "120", placeholder: "Почему связаны — заголовок блока" });
-          function byId(id) { return others.filter(function (x) { return x.id === id; })[0] || null; }
-          function paintPicked() {
-            picked.hidden = !pickedId;
-            if (!pickedId) { picked.textContent = ""; return; }
-            var x = byId(pickedId);
-            picked.textContent = "✓ " + (x ? (x.title || x.id) : pickedId) + " — нажмите, чтобы сменить";
-          }
-          function renderList(q) {
-            clear(list);
-            var nq = norm(q);
-            var found = others.filter(function (x) {
-              return !nq || norm((x.title || "") + " " + (x.collective || "") + " " + (x.concert || "")).indexOf(nq) >= 0;
-            }).slice(0, 8);
-            list.append(el("li", { class: "add-rel-empty", text: found.length ? "Выберите номер:" : "Ничего не нашлось — попробуйте другое слово." }));
-            found.forEach(function (x) {
-              list.append(el("li", null, el("button", { type: "button", class: "add-rel-opt",
-                onclick: function () { pickedId = x.id; inp.value = ""; list.hidden = true; paintPicked(); refreshSend(); },
-              }, el("b", { text: x.title || "Без названия" }),
-                el("span", { text: [x.collective, x.concert, x.direction].filter(Boolean).join(" · ") }))));
-            });
-          }
-          inp.addEventListener("focus", function () { renderList(inp.value); list.hidden = false; });
-          inp.addEventListener("input", function () { renderList(inp.value); list.hidden = false; });
-          inp.addEventListener("blur", function () { setTimeout(function () { list.hidden = true; }, 160); });
-          picked.addEventListener("click", function () { pickedId = ""; paintPicked(); refreshSend(); inp.focus(); });
-          cap.addEventListener("input", refreshSend);
-          var s = el("div", { class: "add-rel-pick" },
-            el("span", { class: "add-label", text: "Связанный номер" }), picked, inp, list);
-          var row = el("div", { class: "add-rel-row" }, s,
-            el("label", { class: "add-rel-cap-box" }, el("span", { class: "add-label", text: "Подпись (необязательно)" }), cap),
-            el("button", { type: "button", class: "add-rel-x", "aria-label": "Убрать связку", text: "×", onclick: function () { row.remove(); refreshSend(); } }));
-          if (pickedId) { cap.value = pickedCap; paintPicked(); }
-          row._relId = function () { return pickedId; };
-          row._relCap = function () { return String(cap.value || "").trim().slice(0, 120); };
-          row._relKnown = !!(init && init.id);
-          row._relWas = (init && init.caption) || "";
-          relBox.append(row);
-        }
-
-        var relBox = el("div", { class: "add-rel" });
-        var relSec = el("section", { class: "add-rel-sec" });
-        relSec.append(el("h3", { class: "add-extra-t", text: "Связанные номера" }));
-        var addRelBtn = el("button", { type: "button", class: "btn btn-s btn-ghost", text: "+ Добавить связанный номер" });
-        addRelBtn.addEventListener("click", function () { relRow(); if (relBox.lastChild) relBox.lastChild.scrollIntoView({ block: "nearest" }); });
-        (n.related || []).slice(0, 3).forEach(function (r) { relRow(r && r.id ? r : { id: r }); });
-        relSec.append(relBox, addRelBtn,
-          el("p", { class: "add-hint", text: "Другой номер, с которым этот связан — например, «Горе» и номер «Горе» коллектива «Сумрак» (подтанцовка). Подпись станет заголовком блока, а ваше имя подпишется под ним. Если подпись не заполнить, заголовком будет направление связанного номера — у каждой стороны связки оно своё." }));
-        form.append(relSec);
-
-        var more = el("details", { class: "add-more" });
-        more.append(el("summary", { text: "Вторая запись концерта — нужна редко" }));
-        var v2 = el("input", { class: "add-in", type: "text", placeholder: "https://vk.ru/video..." });
-        v2.dataset.x = "video2"; v2.dataset.was = c.video2 || ""; v2.value = c.video2 || "";
-        var v2s = el("input", { class: "add-in", type: "text", placeholder: "0:12:30", inputmode: "numeric" });
-        v2s.dataset.k = "start2"; v2s.dataset.was = n.start2 || ""; v2s.value = n.start2 || "";
-        var v2e = el("input", { class: "add-in", type: "text", placeholder: "0:18:40", inputmode: "numeric" });
-        v2e.dataset.k = "end2"; v2e.dataset.was = n.end2 || ""; v2e.value = n.end2 || "";
-        more.append(el("div", { class: "add-more-body" },
-          el("label", { class: "add-field" },
-            el("span", { class: "add-label", text: "Ссылка на вторую запись" }), v2,
-            el("span", { class: "add-hint", text: "Если концерт выложен ещё раз отдельным видео — вставьте ссылку." })),
-          el("label", { class: "add-field" },
-            el("span", { class: "add-label", text: "Начало во второй записи" }), v2s,
-            el("span", { class: "add-hint", text: "Где номер начинается в этой записи. Можно не заполнять." })),
-          el("label", { class: "add-field" },
-            el("span", { class: "add-label", text: "Конец во второй записи" }), v2e,
-            el("span", { class: "add-hint", text: "Можно не заполнять." }))));
-        form.append(more);
-      }
-
-      form.append(sendSummary(form, {
-        collective: "Коллектив", performers: "Участники", choreographers: offstage ? "Замыкающие" : "Постановщики", about: "Описание",
-        cover: "Обложка", photos: "Фото номера", video: "Видео номера", start: "Начало", end: "Конец",
-        video2: "Вторая запись",
-      }));
-      form.append(consentRow());
-      form.append(el("div", { class: "add-actions" },
-        el("button", { type: "submit", class: "btn", text: "Отправить заявку" }),
-        el("span", { class: "msg", role: "status" })));
-      form.addEventListener("submit", function (e) { e.preventDefault(); sendPatch(form); });
-      return form;
-    }
-    function sendPatch(form) {
-      if (D.busy) return;
-      var n = D.cur, fields = {}, changed = 0, bad = "";
-      Array.prototype.forEach.call(form.querySelectorAll("[data-k]"), function (inp) {
-        var k = inp.dataset.k, v = inp.value.trim();
-        if (v === (inp.dataset.was || "")) return;
-        fields[k] = v; changed++;
-      });
-      var extra = {};
-      Array.prototype.forEach.call(form.querySelectorAll("[data-x]"), function (inp) {
-        var k = inp.dataset.x, v = String(inp.value || "").trim();
-        if (v === (inp.dataset.was || "")) return;
-        extra[k] = v;
-      });
-      var rels = [];
-      var curCover = Object.prototype.hasOwnProperty.call(fields, "cover") ? fields.cover : n.hasCover;
-      var curVideo = Object.prototype.hasOwnProperty.call(fields, "video") ? fields.video : (n.video || "");
-      Array.prototype.forEach.call(form.querySelectorAll(".add-rel-row"), function (row) {
-        var id = row._relId ? row._relId() : "";
-        if (!id) return;
-        if (rels.some(function (r) { return r.id === id; })) return;
-        rels.push({ id: id, caption: row._relCap ? row._relCap() : "", known: !!(row._relKnown) });
-      });
-      var knownCaps = {};
-      (n.related || []).forEach(function (r) {
-        if (r && typeof r === "object" && r.id) knownCaps[r.id] = r.caption || "";
-        else if (typeof r === "string") knownCaps[r] = "";
-      });
-      var relOut = [];
-      rels.forEach(function (r) {
-        if (Object.prototype.hasOwnProperty.call(knownCaps, r.id)) {
-          if ((knownCaps[r.id] || "") !== r.caption) relOut.push({ id: r.id, caption: r.caption, known: true });
-        } else {
-          relOut.push({ id: r.id, caption: r.caption });
-        }
-      });
-      if (relOut.length) extra.related = relOut;
-      var hasExtra = Object.keys(extra).length > 0;
-      if (!changed && !hasExtra) { formMsg(form, "Ничего не изменили — заполните хотя бы одно поле."); return; }
-      if (curVideo && !curCover) bad = "Видео показывать не с чем: первым на странице всегда идёт обложка, добавьте её.";
-      else if (extra.video2 && !URL_RE.test(extra.video2)) bad = "Вторая запись — ссылка, начните с https://";
-      else if (fields.start && !TIME_RE.test(fields.start)) bad = "Начало — мм:сс или ч:мм:сс.";
-      else if (fields.end && !TIME_RE.test(fields.end)) bad = "Конец — мм:сс или ч:мм:сс.";
-      else Object.keys(fields).forEach(function (k) {
-        if (bad) return;
-        if (k === "about" && fields[k].length > 4000) bad = "Описание слишком длинное.";
-        else if (k !== "about" && fields[k].length > 1000) bad = "Одно из полей слишком длинное.";
-      });
-      if (bad) { formMsg(form, bad, true); return; }
-      var jobs = [];
-      if (changed) jobs.push(fb.f.addDoc(fcol("submissions"), subDoc("number", fields, n.title, n.concert, n.id)));
-      if (hasExtra) jobs.push(fb.f.addDoc(fcol("submissions"), subDoc("number-extra", extra, n.title, n.concert, n.id)));
-      D.busy = true;
-      busyForm(form, true);
-      formMsg(form, "Отправляем заявку…");
-      Promise.all(jobs).then(function () {
-        D.busy = false; D.done = true;
-        try { cdrop("user:reqs:" + (state.user && state.user.uid)); } catch (e) { }
-        finishSubmit(function () { draw(); });
-      }, function (e) {
-        D.busy = false;
-        busyForm(form, false);
-        formMsg(form, isDenied(e)
-          ? "Нет прав на отправку. Скорее всего, в базе ещё не опубликованы правила — напишите тому, кто ведёт сайт."
-          : errText(e), true);
-      });
-    }
-
-    function draw(doneTitle) {
-      clear(box);
-      if (!state.ready) { box.append(loadingState("Проверяем вход…")); return; }
-      if (!state.user) {
-        box.append(signInPrompt("Войдите, чтобы добавить в каталог",
-          "Так администратор узнает, кого спросить, а новые номера привяжутся к вашей странице. Смотреть каталог можно и без входа."));
-        return;
-      }
-      if (!D.mode) D.mode = modeNow();
-      if (!D.mode) { box.append(chooseView()); return; }
-
-      if (D.dataErr) { box.append(errorState("Не удалось загрузить каталог.", function () { D.dataErr = false; loadData().then(function () { draw(); }); })); return; }
-      if (!D.data) { box.append(loadingState("Загружаем каталог…")); loadData().then(function () { draw(doneTitle); }); return; }
-      if (D.patchId && !D.cur) {
-        var want = String(D.patchId);
-        var found = allNumbers().filter(function (n) { return n.id === want; })[0];
-        if (found) { D.cur = found; D.concert = found.concert || ""; D.qc = ""; D.numsOpen = false; }
-        D.patchId = "";
-        try { history.replaceState(null, "", "#patch"); } catch (e) { }
-        draw(doneTitle);
-        return;
-      }
-      if (D.mode === "concert") { box.append(concertFormView()); return; }
-      if (D.mode === "number") {
-        if (D.done) box.append(none(doneTitle || "Заявка отправлена",
-          "Администратор проверит заявку и обновит сайт — обычно это занимает день.",
-          "number", D.team));
-        else box.append(numberFormView());
-        return;
-      }
-      var wrap = el("div", { class: "add-work" });
-      wrap.append(backLink("← Добавить в каталог"));
-      wrap.append(concertStep());
-      wrap.append(numberStep());
-      if (D.cur && D.done) wrap.append(none("Заявка отправлена",
-        "Администратор проверит дополнение и обновит страницу — правку увидят все.",
-        "patch", false));
-      else if (D.cur) { wrap.append(picked()); wrap.append(patchForm()); }
-      box.append(wrap);
-    }
-
-    window.addEventListener("hashchange", function () {
-      var m = modeNow();
-      if (m && m !== D.mode) {
-        D.mode = m; D.done = false;
-        if (!D.patchId) { D.cur = null; D.concert = ""; D.qc = ""; D.qcOpen = false; D.numsOpen = true; }
-        draw();
-      }
-    });
-    views.push(draw);
-    draw();
-  }
-
-  /* ------------------------------------------------------------ правка каталога
-     Страница /admin/. Администратор меняет поля номера, концерта или человека.
-     Правка уходит документом в edits/{id}; её переносит в Google Таблицу сборка на GitHub
-     (tools/apply_edits.py), после чего сайт пересобирается — и правку видят все. */
-  function initAdmin() {
-    var box = document.getElementById("admin");
-    if (!box) return;
-    var REPO = "socgumsu/catalog";
-    var KIND = { numbers: "number", concerts: "concert", people: "person" };
-    var A = { tab: "numbers", q: "", qBy: {}, open: {}, listHost: null, data: null, dataErr: false, cur: null, busy: false,
-              meta: null, metaErr: false, queue: [], queueErr: false,
-              subs: [], subsErr: false, subsBusy: false, reports: [], reportsErr: false, userPhotos: [], photosErr: false,
-              editors: [], invites: [], editorsErr: false, editorsBusy: false, roleChecked: false, booted: "",
-              claimsPending: [], claimsApproved: [], claimsAppeals: [], claimsErr: false, claimsBusy: false,
-              catalog: null, syncMsg: "", syncBusy: false, buzzMsg: "", buzzBusy: false, synced: false };
-
-    /* свернуть/развернуть секцию админки, сохраняя состояние между перерисовками */
-    function foldSection(id, title, opts) {
-      opts = opts || {};
-      var det = el("details", { class: "adm-card adm-fold" });
-      det.id = opts.id || ("adm-" + id);
-      det.open = A.open[id] !== undefined ? A.open[id] : !!opts.open;
-      det.addEventListener("toggle", function () { A.open[id] = det.open; });
-      var sum = el("summary", { class: "adm-sum" }, el("span", { class: "adm-sum-t", text: title }));
-      if (opts.count != null && opts.count !== "") sum.append(el("span", { class: "adm-chip adm-chip-count", text: String(opts.count) }));
-      if (opts.hint) sum.append(el("span", { class: "c-hint adm-sum-hint", text: opts.hint }));
-      var body = el("div", { class: "adm-fold-body" });
-      det.append(sum, body);
-      return { root: det, body: body };
-    }
-    function fmtVal(v) {
-      if (v == null) return "";
-      if (Array.isArray(v)) return v.join(", ");
-      if (typeof v === "object") { try { return JSON.stringify(v); } catch (e) { return ""; } }
-      return String(v);
-    }
-    function fieldLabel(kind, k) {
-      var defs = tabOfKind(kind) === "numbers" ? NUM_FIELDS : tabOfKind(kind) === "concerts" ? CON_FIELDS : PPL_FIELDS;
-      for (var i = 0; i < defs.length; i++) if (defs[i].k === k) return defs[i].label;
-      var map = { start2: "Начало 2", end2: "Конец 2", video2: "Видео 2", direction2: "Ещё направление" };
-      return map[k] || k;
-    }
-    function tabOfKind(kind) {
-      if (kind === "number" || kind === "number-new" || kind === "number-extra") return "numbers";
-      if (kind === "concert" || kind === "concert-new") return "concerts";
-      return "people";
-    }
-    function adminItem(kind, id) {
-      var arr = (A.data && A.data[tabOfKind(kind)]) || [];
-      for (var i = 0; i < arr.length; i++) if (arr[i].id === id) return arr[i];
-      return null;
-    }
-    /* «было → станет» для правки/истории: значения из каталога против полей правки */
-    function diffBlock(kind, before, after) {
-      after = after || {};
-      var keys = Object.keys(after);
-      if (!keys.length) return null;
-      var box = el("div", { class: "adm-diff" });
-      keys.forEach(function (k) {
-        var bv = fmtVal(before ? before[k] : ""), av = fmtVal(after[k]);
-        if (bv === av) return;
-        box.append(el("div", { class: "adm-diff-row" },
-          el("span", { class: "adm-diff-k", text: fieldLabel(kind, k) }),
-          el("span", { class: "adm-diff-v" },
-            bv ? el("s", { class: "adm-diff-old", text: bv }) : el("span", { class: "c-hint", text: "пусто" }),
-            el("span", { class: "adm-diff-arr", "aria-hidden": "true", text: "→" }),
-            el("b", { class: "adm-diff-new", text: av || "пусто" }))));
-      });
-      return box.childNodes.length ? box : null;
-    }
-    var NUM_FIELDS = [
-      { k: "title", label: "Название", req: true },
-      { k: "collective", label: "Коллектив" },
-      { k: "concert", label: "Концерт", type: "select", opts: "concerts" },
-      { k: "direction", label: "Направление", type: "select", opts: "directions" },
-      { k: "direction2", label: "Ещё направление", type: "select", opts: "directions" },
-      { k: "order", label: "№ в концерте", hint: "Порядок номера внутри концерта: 1, 2, 3… Если пусто — сайт поставит по времени начала." },
-      { k: "performers", label: "Участники", type: "area", hint: "Имена через запятую — так же, как на странице человека: по ним строятся связи и похожие номера." },
-      { k: "choreographers", label: "Постановщики / замыкающие", type: "area", hint: "Имена через запятую." },
-      { k: "about", label: "Описание", type: "area" },
-      { k: "cover", label: "Обложка", hint: "Имя файла в папке covers (например vs26-svyazany.jpg) или прямая ссылка на картинку." },
-      { k: "start", label: "Начало", hint: "мм:сс или ч:мм:сс — с этого места начнётся запись концерта." },
-      { k: "end", label: "Конец", hint: "Можно оставить пустым." },
-      { k: "links", label: "Ссылки", type: "area", hint: "Соцсети через запятую, пробел или с новой строки." },
-      { k: "track", label: "Трек", type: "area", hint: "Ссылка на аудио ВКонтакте." },
-      { k: "old_url", label: "Старый адрес" },
-    ];
-    var CON_FIELDS = [
-      { k: "name", label: "Название", req: true },
-      { k: "date", label: "Дата", hint: "ГГГГ-ММ-ДД, например 2026-05-14." },
-      { k: "video", label: "Видео", hint: "Ссылка на запись концерта. Ссылка на пост ВК тоже подойдёт." },
-      { k: "video2", label: "Видео 2", hint: "Запасная ссылка: используется, если основная не открылась." },
-      { k: "topic", label: "Тема" },
-      { k: "season", label: "Учебный год", hint: "25-26 или 2025–2026." },
-      { k: "year", label: "Год", hint: "Четыре цифры." },
-      { k: "ctype", label: "Тип концерта" },
-      { k: "playlist", label: "Плейлист", hint: "Ссылка на плейлист ВКонтакте или альбом Яндекс Музыки." },
-      { k: "cover", label: "Обложка" },
-      { k: "about", label: "Описание", type: "area" },
-    ];
-    var PPL_FIELDS = [
-      { k: "name", label: "Имя", req: true, hint: "Меняйте осторожно: в номерах люди записаны этими именами. После переименования поправьте и номера." },
-      { k: "about", label: "О себе", type: "area" },
-      { k: "link", label: "Ссылка" },
-    ];
-    function fieldDefs() { return A.tab === "numbers" ? NUM_FIELDS : A.tab === "concerts" ? CON_FIELDS : PPL_FIELDS; }
-    function items() { return (A.data && A.data[A.tab]) || []; }
-    function titleOf(it) { return A.tab === "people" ? it.name : it.title || it.name || ""; }
-    function subOf(it) {
-      if (A.tab === "numbers") return [it.concert, it.direction].filter(Boolean).join(" · ");
-      if (A.tab === "concerts") return [it.date, it.topic].filter(Boolean).join(" · ");
-      return it.link || "";
-    }
-    /* Публичные страницы: номер и человек. У концертов отдельной страницы нет. */
-    function pageHref(kind, id) {
-      var tab = tabOfKind(kind);
-      id = String(id || "");
-      if (!id || id === "new") return "";
-      if (tab === "numbers") return ROOT + "n/" + encodeURIComponent(id) + "/";
-      if (tab === "people") return ROOT + "p/" + encodeURIComponent(id) + "/";
-      return "";
-    }
-    function pageTitle(kind, item, fields) {
-      var t = item ? (item.title || item.name || "") : "";
-      if (!t && fields) t = fields.title || fields.name || "";
-      if (tabOfKind(kind) === "numbers") {
-        var c = (item && item.collective) || (fields && fields.collective) || "";
-        if (c) t = (t || "Без названия") + " — " + c;
-      }
-      return t;
-    }
-    function pageLink(kind, id, text, cls) {
-      var href = pageHref(kind, id);
-      if (!href) return el("span", { class: cls || "", text: text });
-      return el("a", { class: (cls ? cls + " " : "") + "adm-page-link", href: href, target: "_blank", rel: "noopener", text: text });
-    }
-    function kindLabel(k) {
-      if (k === "number") return "Номер";
-      if (k === "number-extra") return "Ссылки номера";
-      if (k === "concert") return "Концерт";
-      if (k === "number-new") return "Новый номер";
-      if (k === "team") return "Команда направления";
-      if (k === "concert-new") return "Новый концерт";
-      return "Человек";
-    }
-
-    function loadData() {
-      var uid = state.user.uid;
-      return loadCatalogForm(true).then(function (d) {
-        if (state.user && uid === state.user.uid && can("catalog")) { A.data = d; A.dataErr = false; }
-      }, function (e) { A.dataErr = true; console.error(e); });
-    }
-    function loadMeta() {
-      A.metaErr = false;
-      return fb.f.getDoc(fdoc("meta/sync")).then(function (s) { A.meta = s.exists() ? s.data() : {}; },
-        function () { A.meta = {}; A.metaErr = true; });
-    }
-    function loadQueue() {
-      A.queueErr = false;
-      return fb.f.getDocs(fb.f.query(fcol("edits"), fb.f.orderBy("createdAt", "desc"), fb.f.limit(20))).then(function (sn) {
-        A.queue = [];
-        sn.forEach(function (d) { var v = d.data(); v.id = d.id; A.queue.push(v); });
-      }, function (e) { A.queueErr = true; console.error(e); });
-    }
-    /* заявки с /add/: ждут проверки (new) или ждут переноса в таблицу (approved) */
-    function loadSubs() {
-      A.subsErr = false;
-      return fb.f.getDocs(fb.f.query(fcol("submissions"), fb.f.where("status", "in", ["new", "approved"]), fb.f.limit(30))).then(function (sn) {
-        A.subs = [];
-        sn.forEach(function (d) { var v = d.data(); v.id = d.id; A.subs.push(v); });
-        A.subs.sort(function (a, b) {
-          var ta = a.createdAt && a.createdAt.toMillis ? a.createdAt.toMillis() : 0;
-          var tb = b.createdAt && b.createdAt.toMillis ? b.createdAt.toMillis() : 0;
-          return tb - ta;
-        });
-      }, function (e) { A.subsErr = true; console.error(e); });
-    }
-    function loadReports() {
-      A.reportsErr = false;
-      return fb.f.getDocs(fb.f.query(fcol("reports"), fb.f.where("status", "==", "new"), fb.f.limit(20))).then(function (snap) {
-        var list = [];
-        snap.forEach(function (d) { var o = d.data(); o.id = d.id; list.push(o); });
-        list.sort(function (a, b) { return tsMs(b.createdAt) - tsMs(a.createdAt); });
-        return Promise.all(list.map(function (r) {
-          return fb.f.getDoc(fdoc("comments/" + r.commentId)).then(function (cd) {
-            r.comment = cd.exists() ? cd.data() : null;
-            return r;
-          }, function () { r.comment = null; return r; });
-        }));
-      }).then(function (list) { A.reports = list; draw(); }, function () { A.reportsErr = true; draw(); });
-    }
-    function reasonLabel(k) { return k === "abuse" ? "оскорбления" : k === "ads" ? "реклама и ссылки" : k === "other" ? "другое" : "спам"; }
-    function resolveReport(r, status, commentStatus) {
-      var jobs = [];
-      if (commentStatus) jobs.push(fb.f.updateDoc(fdoc("comments/" + r.commentId), { status: commentStatus }));
-      jobs.push(fb.f.updateDoc(fdoc("reports/" + r.id), { status: status, resolvedBy: state.user.uid, resolvedAt: fb.f.serverTimestamp() }));
-      return Promise.all(jobs).then(function () {
-        toast(status === "resolved" ? "Комментарий скрыт." : "Жалоба отклонена.");
-      }).then(reload, function (e) { toast(errText(e)); });
-    }
-    function renderReports() {
-      var live = (A.reports || []).filter(function (r) { return r.status === "new"; });
-      var f = foldSection("reports", "Жалобы", { open: !!live.length, count: live.length });
-      f.body.append(el("p", { class: "c-hint", text: "Приходят с кнопки «⋯» под комментарием. «Скрыть» убирает комментарий с сайта." }));
-      if (A.reportsErr) { f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать жалобы. Проверьте правила базы." })); return f.root; }
-      if (!live.length) { f.body.append(el("p", { class: "c-hint", text: "Жалоб нет." })); return f.root; }
-      live.forEach(function (r) {
-        var c = r.comment;
-        var row = el("div", { class: "adm-report" });
-        row.append(el("p", { class: "adm-report-t", text: (c && c.authorName ? c.authorName + ": " : "") + (c ? c.text : "комментарий не найден") }));
-        row.append(el("p", { class: "c-hint", text: "Причина: " + reasonLabel(r.reason) + (r.numberId ? " · номер " + r.numberId : "") }));
-        var hide = el("button", { type: "button", class: "btn btn-s", text: "Скрыть комментарий" });
-        hide.addEventListener("click", function () { hide.disabled = true; resolveReport(r, "resolved", "hidden"); });
-        var skip = el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отклонить" });
-        skip.addEventListener("click", function () { skip.disabled = true; resolveReport(r, "rejected", ""); });
-        row.append(el("div", { class: "adm-admin-actions" }, hide, skip));
-        f.body.append(row);
-      });
-      return f.root;
-    }
-    /* Заявки на страницы, апелляции и подтверждённые страницы: только для администратора. */
-    function loadClaims() {
-      A.claimsErr = false;
-      return Promise.all([
-        fb.f.getDocs(fcol("claims")),
-        fb.f.getDocs(fb.f.query(fcol("appeals"), fb.f.where("status", "==", "pending"))).catch(function () { return null; })
-      ]).then(function (r) {
-        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = []; A.claimByUid = {};
-        r[0].forEach(function (d) {
-          var x = d.data(); x.id = d.id;
-          (x.status === "pending" ? A.claimsPending : A.claimsApproved).push(x);
-          if (x.status === "approved" && x.uid) A.claimByUid[x.uid] = d.id;
-        });
-        if (r[1]) r[1].forEach(function (d) { var x = d.data(); x.id = d.id; A.claimsAppeals.push(x); });
-        function byName(a, b) { return claimName(a.id).localeCompare(claimName(b.id), "ru"); }
-        A.claimsPending.sort(byName); A.claimsApproved.sort(byName); A.claimsAppeals.sort(byName);
-      }, function (e) { A.claimsErr = true; console.error(e); });
-    }
-    /* Карта uid → подтверждённая страница для ссылок с фото. Сами заявки читает только админ,
-       для модератора фильтруем только подтверждённые страницы. */
-    function loadClaimsMap() {
-      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("status", "==", "approved"))).then(function (sn) {
-        var map = {};
-        sn.forEach(function (d) { var x = d.data(); if (x.status === "approved" && x.uid) map[x.uid] = d.id; });
-        A.claimByUid = map;
-      }, function () { A.claimByUid = A.claimByUid || {}; });
-    }
-    function claimName(pid) {
-      var arr = (A.data && A.data.people) || [];
-      for (var i = 0; i < arr.length; i++) if (arr[i].id === pid) return arr[i].name || pid;
-      return pid;
-    }
-    function claimFresh() { cdrop("admin:"); return reload(); }
-
-    /* Редактор читает только разделы, на которые у него есть права: иначе правила базы вернут отказ. */
-    function reload() {
-      var jobs = [];
-      if (state.admin || can("build")) jobs.push(loadMeta());
-      if (state.admin) jobs.push(loadEditors(), loadClaims());
-      else if (can("submissions")) jobs.push(loadClaimsMap());
-      if (can("catalog")) jobs.push(loadQueue());
-      if (can("submissions")) jobs.push(loadSubs());
-      if (can("reports")) jobs.push(loadReports());
-      if (can("submissions")) jobs.push(loadAvatarList());
-      return Promise.all(jobs).then(function () {
-        draw();
-        /* один раз за вход подтягиваем список людей и номеров из catalog.json */
-        if (state.admin && !A.synced) { A.synced = true; syncList(false, true); }
-      });
-    }
-
-    /* Фото пользователей: новые фото приходят со статусом pending и ждут проверки.
-       approved — видно на сайте, rejected — скрыто, у человека растёт счётчик отклонений. */
-    function loadAvatarList() {
-      A.userPhotos = [];
-      A.photosErr = false;
-      return fb.f.getDocs(fb.f.query(fcol("users"), fb.f.limit(300))).then(function (sn) {
-        sn.forEach(function (d) {
-          var x = d.data() || {};
-          var st = x.avatarStatus || "";
-          if (!x.avatar && st === "approved") return;
-          if (st !== "pending" && st !== "rejected" && !x.avatar) return;
-          A.userPhotos.push({
-            uid: d.id, avatar: x.avatar || "", avatarBig: x.avatarBig || "",
-            status: st, rejects: x.avatarRejects || 0,
-            name: x.name || "", nick: x.nick || ""
-          });
-        });
-        A.userPhotos.sort(function (a, b) {
-          var rank = { pending: 0, rejected: 1, approved: 2 };
-          var dr = (rank[a.status] || 9) - (rank[b.status] || 9);
-          if (dr) return dr;
-          return String(a.name || a.nick).localeCompare(String(b.name || b.nick), "ru");
-        });
-      }, function (e) { A.photosErr = true; console.error(e); });
-    }
-    function setProfilesAvatar(uid, val) {
-      /* uid в профиле не хранится: страницу владельца находим по подтверждённой заявке profiles/{pid} */
-      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid), fb.f.where("status", "==", "approved"))).then(function (sn) {
-        var pids = [];
-        sn.forEach(function (d) { if ((d.data().status || "") === "approved") pids.push(d.id); });
-        if (!pids.length) return;
-        return Promise.all(pids.map(function (pid) {
-          return fb.f.getDoc(fdoc("profiles/" + pid)).then(function (d) { return d.exists() ? pid : ""; });
-        })).then(function (list) {
-          var exist = list.filter(Boolean);
-          if (!exist.length) return;
-          var b = fb.f.writeBatch(fb.db);
-          exist.forEach(function (pid) { b.set(fdoc("profiles/" + pid), { avatar: val }, { merge: true }); });
-          return b.commit();
-        });
-      }, function () { });
-    }
-    function approveUserAvatar(u) {
-      return fb.f.updateDoc(fdoc("users/" + u.uid), { avatarStatus: "approved", approveCheckedAt: fb.f.serverTimestamp() })
-        .then(function () { return setProfilesAvatar(u.uid, u.avatarBig || u.avatar); })
-        .then(function () { toast("Фото одобрено — появится на сайте после обновления."); return reload(); },
-          function (e) { toast(errText(e)); });
-    }
-    function rejectUserAvatar(u) {
-      return fb.f.updateDoc(fdoc("users/" + u.uid), {
-        avatarStatus: "rejected",
-        avatarRejects: fb.f.increment(1),
-        rejectCheckedAt: fb.f.serverTimestamp()
-      }).then(function () { return setProfilesAvatar(u.uid, ""); })
-        .then(function () { toast("Фото отклонено. У человека это учтено."); return reload(); },
-          function (e) { toast(errText(e)); });
-    }
-    function removeUserAvatar(uid) {
-      return fb.f.updateDoc(fdoc("users/" + uid), { avatar: "", avatarBig: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() })
-        .then(function () { return setProfilesAvatar(uid, ""); })
-        .then(function () { toast("Фото убрано."); return reload(); },
-          function (e) { toast(errText(e)); });
-    }
-    function avatarGroupBox(title, arr, kind) {
-      var box = el("div", { class: "adm-ava-group" });
-      box.append(el("h3", { class: "adm-ava-h", text: title + " · " + arr.length }));
-      if (!arr.length) { box.append(el("p", { class: "c-hint", text: "Пусто." })); return box; }
-      var wrap = el("div", { class: "adm-avas" });
-      arr.forEach(function (u) {
-        var acts = el("div", { class: "adm-ava-acts" });
-        if (u.status !== "approved") acts.append(el("button", { type: "button", class: "btn btn-s", text: "Одобрить", onclick: function () { approveUserAvatar(u); } }));
-        if (u.status !== "rejected") acts.append(el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отклонить", onclick: function () { rejectUserAvatar(u); } }));
-        acts.append(el("button", { type: "button", class: "linkbtn", text: "Убрать", onclick: function () { if (confirm("Убрать фото совсем?")) removeUserAvatar(u.uid); } }));
-        var img = (u.avatar || (u.status === "pending" && u.avatarBig))
-          ? el("img", { class: "adm-ava-img", src: u.status === "pending" ? (u.avatarBig || u.avatar) : u.avatar, alt: "" })
-          : el("span", { class: "adm-ava-img adm-ava-none", text: "—" });
-        var nm = el("span", { class: "adm-ava-nm", text: u.name || u.nick || u.uid });
-        var pid = A.claimByUid && A.claimByUid[u.uid];
-        var who = pid
-          ? el("a", { class: "adm-ava-who", href: ROOT + "p/" + encodeURIComponent(pid) + "/", target: "_blank", rel: "noopener", title: "Открыть подтверждённую страницу" }, img, nm)
-          : el("span", { class: "adm-ava-who" }, img, nm);
-        wrap.append(el("div", { class: "adm-ava adm-ava-" + u.status },
-          who,
-          el("span", { class: "c-hint", text: u.status === "pending" ? "ждёт проверки" : u.status === "rejected" ? "отклонено" + (u.rejects ? " · всего " + u.rejects : "") : "одобрено" }),
-          acts));
-      });
-      box.append(wrap);
-      return box;
-    }
-    function renderAvatars() {
-      var list = A.userPhotos || [];
-      var pend = list.filter(function (u) { return u.status === "pending"; });
-      var rej = list.filter(function (u) { return u.status === "rejected"; });
-      var appr = list.filter(function (u) { return u.status !== "pending" && u.status !== "rejected"; });
-      var f = foldSection("photos", "Фото пользователей", { open: !!pend.length, count: pend.length ? pend.length + " ждут" : list.length });
-      f.body.append(el("p", { class: "adm-hint-text", text: "Новое фото сначала ждёт проверки: «Одобрить» — появится у комментариев и на странице человека, «Отклонить» — скрыто, человек увидит статус и сможет загрузить другое. Счётчик отклонений копится у человека." }));
-      if (A.photosErr) { f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать список фото." })); return f.root; }
-      if (!list.length) { f.body.append(el("p", { class: "c-hint", text: "Фотографий пока нет." })); return f.root; }
-      if (pend.length) f.body.append(avatarGroupBox("Ждут проверки", pend, "pending"));
-      if (rej.length) f.body.append(avatarGroupBox("Отклонены", rej, "rejected"));
-      f.body.append(avatarGroupBox("Одобрены", appr, "approved"));
-      return f.root;
-    }
-
-    /* ------------------------------------------------ редакторы
-       Администратор выдаёт права по e-mail. Приглашённый входит тем же адресом —
-       загрузка профиля сама превращает приглашение в запись admins со списком прав. */
-    var PERM_LIST = [
-      { k: "catalog", t: "Каталог", h: "правит номера, концерты и людей; правки уходят в Google Таблицу" },
-      { k: "submissions", t: "Заявки и фото", h: "принимает и отклоняет заявки с сайта, проверяет фото пользователей" },
-      { k: "reports", t: "Жалобы", h: "разбирает жалобы и скрывает комментарии" },
-
-    ];
-    function permText(p) {
-      if (p === "photos") return "Заявки и фото";
-      for (var i = 0; i < PERM_LIST.length; i++) if (PERM_LIST[i].k === p) return PERM_LIST[i].t;
-      return p;
-    }
-    function permChips(perms, all) {
-      var box = el("span", { class: "adm-perms" });
-      var list = all ? PERM_LIST.map(function (p) { return p.k; }) : normPerms(perms);
-      if (!list.length) box.append(el("span", { class: "c-hint", text: "без прав" }));
-      list.forEach(function (p) { box.append(el("span", { class: "adm-chip", text: permText(p) })); });
-      return box;
-    }
-    function permPicker(cur) {
-      var wrap = el("div", { class: "adm-perm-pick" });
-      var boxes = {};
-      PERM_LIST.forEach(function (p) {
-        var inp = el("input", { type: "checkbox", value: p.k });
-        inp.checked = (cur || []).indexOf(p.k) >= 0;
-        boxes[p.k] = inp;
-        wrap.append(el("label", { class: "adm-perm" }, inp,
-          el("span", null, el("b", { text: p.t }), el("span", { class: "c-hint", text: " — " + p.h }))));
-      });
-      return { root: wrap, get: function () { return PERM_LIST.map(function (p) { return p.k; }).filter(function (k) { return boxes[k].checked; }); } };
-    }
-    function loadEditors() {
-      A.editorsErr = false;
-      return Promise.all([fb.f.getDocs(fcol("admins")), fb.f.getDocs(fcol("invites"))]).then(function (res) {
-        A.editors = []; A.invites = [];
-        res[0].forEach(function (d) {
-          var v = d.data() || {}; v.uid = d.id;
-          A.editors.push(v);
-        });
-        res[1].forEach(function (d) {
-          var v = d.data() || {}; v.email = d.id;
-          A.invites.push(v);
-        });
-        A.editors.sort(function (a, b) {
-          var da = a.role === "admin" ? 0 : 1, db = b.role === "admin" ? 0 : 1;
-          if (da !== db) return da - db;
-          return String(a.name || a.email || "").localeCompare(String(b.name || b.email || ""), "ru");
-        });
-      }, function (e) { A.editorsErr = true; console.error(e); });
-    }
-    function renderEditors() {
-      var f = foldSection("editors", "Редакторы", { open: false, count: (A.editors || []).length });
-      f.body.append(el("p", { class: "adm-hint-text", text: "Редактор входит на сайт своим аккаунтом и видит только отмеченные разделы. Права можно менять и отзывать в любой момент — они применятся сразу." }));
-      if (A.editorsErr) { f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать список редакторов. Проверьте права и правила базы." })); return f.root; }
-
-      var mail = el("input", { class: "adm-in", type: "email", placeholder: "почта редактора", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
-      var pick = permPicker(["catalog"]);
-      var msg = el("p", { class: "msg", role: "status", hidden: true });
-      var inviteBtn = el("button", { type: "button", class: "btn adm-save", text: "Пригласить" });
-      inviteBtn.addEventListener("click", function () {
-        if (A.editorsBusy) return;
-        msg.hidden = true;
-        var email = mail.value.trim().toLowerCase();
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.hidden = false; msg.textContent = "Проверьте адрес почты."; return; }
-        var perms = pick.get();
-        if (!perms.length) { msg.hidden = false; msg.textContent = "Отметьте хотя бы одно право."; return; }
-        var busy = (A.editors || []).some(function (x) { return (x.email || "").toLowerCase() === email; });
-        if (busy) { msg.hidden = false; msg.textContent = "Этот адрес уже есть в списке."; return; }
-        A.editorsBusy = true; inviteBtn.disabled = true;
-        msg.hidden = false; msg.textContent = "Приглашаем…";
-        fb.f.setDoc(fdoc("invites/" + email), {
-          email: email, role: "editor", perms: perms,
-          invitedBy: state.user.uid, invitedByName: myName(),
-          createdAt: fb.f.serverTimestamp(), status: "pending"
-        }).then(function () {
-          A.editorsBusy = false; inviteBtn.disabled = false; mail.value = "";
-          toast("Приглашение готово. Человеку нужно войти на сайт этой почтой — права включатся сами.");
-          return reload();
-        }, function (e) {
-          A.editorsBusy = false; inviteBtn.disabled = false;
-          msg.textContent = isDenied(e) ? "Нет прав на приглашение. Проверьте правила базы." : errText(e);
-        });
-      });
-      f.body.append(el("div", { class: "adm-invite" },
-        el("h3", { class: "adm-sub-t", text: "Пригласить редактора" }),
-        el("div", { class: "adm-row" }, mail, inviteBtn),
-        pick.root,
-        el("p", { class: "c-hint", text: "Человек должен войти на сайт тем же e-mail (Google или пароль) — роль включится автоматически. Ссылку отправьте ему сами." }),
-        msg));
-
-      var list = el("div", { class: "adm-eds" });
-      (A.editors || []).forEach(function (ed) {
-        var isEd = ed.role !== "admin";
-        var row = el("div", { class: "adm-ed" },
-          el("div", { class: "adm-ed-who" },
-            el("b", { text: ed.name || ed.email || ed.uid }),
-            el("span", { class: "c-hint", text: [ed.email || "", isEd ? "редактор" : "администратор"].filter(Boolean).join(" · ") }),
-            permChips(ed.perms, !isEd)));
-        if (isEd) {
-          var pick2 = permPicker(normPerms(ed.perms));
-          var saveBtn = el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Сохранить права" });
-          saveBtn.addEventListener("click", function () {
-            var next = pick2.get();
-            if (!next.length) { toast("Оставьте хотя бы одно право или уберите доступ."); return; }
-            saveBtn.disabled = true;
-            fb.f.updateDoc(fdoc("admins/" + ed.uid), { perms: next }).then(function () {
-              toast("Права обновлены."); return reload();
-            }, function (e) { saveBtn.disabled = false; toast(isDenied(e) ? "Нет прав на это действие." : errText(e)); });
-          });
-          var delBtn = el("button", { type: "button", class: "linkbtn", text: "Убрать доступ", onclick: function () {
-            if (!confirm("Снять права с «" + (ed.name || ed.email) + "»?")) return;
-            fb.f.deleteDoc(fdoc("admins/" + ed.uid)).then(function () { toast("Доступ снят."); return reload(); }, function (e) { toast(errText(e)); });
-          } });
-          row.append(el("details", { class: "adm-ed-edit" }, el("summary", { text: "Права и доступ" }), pick2.root,
-            el("div", { class: "adm-admin-actions" }, saveBtn, delBtn)));
-        }
-        list.append(row);
-      });
-      if (!(A.editors || []).length) list.append(el("p", { class: "c-hint", text: "Кроме вас — никого." }));
-      f.body.append(list);
-
-      if ((A.invites || []).length) {
-        var inv = el("div", { class: "adm-eds" });
-        inv.append(el("h3", { class: "adm-sub-t", text: "Ждут входа" }));
-        A.invites.forEach(function (x) {
-          inv.append(el("div", { class: "adm-ed" },
-            el("div", { class: "adm-ed-who" },
-              el("b", { text: x.email }),
-              el("span", { class: "c-hint", text: "приглашение отправлено" }),
-              permChips(x.perms)),
-            el("button", { type: "button", class: "linkbtn", text: "Отменить", onclick: function () {
-              fb.f.deleteDoc(fdoc("invites/" + x.email)).then(function () { toast("Приглашение отменено."); return reload(); }, function (e) { toast(errText(e)); });
-            } })));
-        });
-        f.body.append(inv);
-      }
-      return f.root;
-    }
-
-    function dispatchBuild() {
-      var pat = (A.meta && A.meta.ghPat) || "";
-      if (!pat) return Promise.resolve("cron");
-      return fetch("https://api.github.com/repos/" + REPO + "/actions/workflows/build.yml/dispatches", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + pat, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
-        body: JSON.stringify({ ref: "main" })
-      }).then(function (r) { return r.status === 204 || r.status === 201 ? "sent" : "fail:" + r.status; },
-        function () { return "fail:net"; });
-    }
-
-    function fieldRow(f, value) {
-      var input;
-      if (f.type === "select") {
-        var list = f.opts === "concerts"
-          ? ((A.data && A.data.concerts) || []).map(function (c) { return c.name; })
-          : ((A.data && A.data[f.opts]) || []);
-        input = el("select", { class: "adm-in", name: f.k });
-        input.append(el("option", { value: "", text: "— не выбрано —" }));
-        list.forEach(function (v) {
-          var o = el("option", { value: v, text: v });
-          if (v === value) o.selected = true;
-          input.append(o);
-        });
-        if (value && list.indexOf(value) < 0) {   // значение из таблицы, которого нет в списке
-          var extra = el("option", { value: value, text: value + " (нет в списке)" });
-          extra.selected = true;
-          input.append(extra);
-        }
-      } else if (f.type === "area") {
-        input = el("textarea", { class: "adm-in adm-area", name: f.k, rows: f.k === "about" ? 4 : 2 });
-        input.value = value || "";
-      } else {
-        input = el("input", { class: "adm-in", name: f.k, type: "text" });
-        input.value = value || "";
-      }
-      input.dataset.k = f.k;
-      input.dataset.was = value || "";
-      return el("label", { class: "adm-field" + (f.k === "about" || f.type === "area" ? " adm-wide" : "") },
-        el("span", { class: "adm-label", text: f.label + (f.req ? " *" : "") }),
-        input,
-        f.hint ? el("span", { class: "adm-hint", text: f.hint }) : null);
-    }
-
-    function renderForm() {
-      var it = A.cur;
-      var wrap = el("div", { class: "adm-card" });
-      wrap.append(
-        el("div", { class: "adm-card-head" },
-          el("button", { type: "button", class: "linkbtn adm-back", text: "← к списку", onclick: function () { A.cur = null; draw(); } }),
-          el("h2", { class: "adm-title", text: titleOf(it) || "Без названия" }),
-          el("span", { class: "c-hint", text: "ID: " + it.id })),
-        it.url ? el("p", { class: "adm-sub" }, el("a", { class: "linkbtn", href: it.url, target: "_blank", rel: "noopener", text: "Открыть страницу на сайте" })) : null);
-      var form = el("form", { class: "adm-form", onsubmit: function (e) { e.preventDefault(); save(form); } });
-      fieldDefs().forEach(function (f) {
-        var row = fieldRow(f, it[f.k]);
-        if (A.tab === "concerts" && f.k === "name") row.append(el("span", { class: "adm-warn", text: "Имя концерта указано в каждом номере — после переименования проверьте номера этого концерта." }));
-        form.append(row);
-      });
-      form.append(el("div", { class: "adm-actions" },
-        el("button", { type: "submit", class: "btn adm-save", text: "Сохранить правку" }),
-        el("button", { type: "button", class: "btn btn-ghost", text: "Отмена", onclick: function () { A.cur = null; draw(); } }),
-        el("span", { class: "adm-msg", role: "status" })));
-      wrap.append(form);
-      return wrap;
-    }
-
-    function checkValues(fields, form) {
-      var defs = fieldDefs();
-      for (var i = 0; i < defs.length; i++) {
-        var f = defs[i], v = fields[f.k];
-        if (v == null) continue;
-        if (f.req && !String(v).trim()) return "Заполните поле «" + f.label + "».";
-        if (String(v).length > (f.k === "about" ? 4000 : 1000)) return "Поле «" + f.label + "» слишком длинное.";
-      }
-      if (A.tab === "concerts") {
-        if (fields.date && !/^\d{4}-\d{2}-\d{2}$/.test(fields.date.trim())) return "Дата — в виде ГГГГ-ММ-ДД.";
-        if (fields.year && !/^\d{4}$/.test(fields.year.trim())) return "Год — четыре цифры.";
-      }
-      if (A.tab === "numbers") {
-        var t = /^\d{1,2}(:\d{1,2}){1,2}$/;
-        if (fields.start && fields.start.trim() && !t.test(fields.start.trim())) return "Начало — мм:сс или ч:мм:сс.";
-        if (fields.end && fields.end.trim() && !t.test(fields.end.trim())) return "Конец — мм:сс или ч:мм:сс.";
-      }
-      return "";
-    }
-
-    function save(form) {
-      if (A.busy) return;
-      var msg = form.querySelector(".adm-msg");
-      var fields = {}, changed = 0;
-      Array.prototype.forEach.call(form.querySelectorAll("[data-k]"), function (inp) {
-        var k = inp.dataset.k, v = inp.value;
-        if (v !== (inp.dataset.was || "")) { fields[k] = v; changed++; }
-      });
-      var bad = checkValues(fields, form);
-      if (bad) { if (msg) msg.textContent = bad; return; }
-      if (!changed) { toast("Ничего не изменилось"); return; }
-      A.busy = true;
-      Array.prototype.forEach.call(form.querySelectorAll("button"), function (b) { b.disabled = true; });
-      if (msg) msg.textContent = "Отправляем правку…";
-      fb.f.addDoc(fcol("edits"), {
-        kind: KIND[A.tab], targetId: A.cur.id, fields: fields,
-        uid: state.user.uid, email: state.user.email || "",
-        createdAt: fb.f.serverTimestamp(), status: "new"
-      }).then(function () {
-        if (msg) msg.textContent = "Правка отправлена. Обновляем таблицу…";
-        return dispatchBuild().then(function (res) {
-          A.busy = false;
-          toast(res === "sent" ? "Правка отправлена. Сайт обновится через 1–2 минуты."
-            : res === "cron" ? "Правка в очереди. Применится при следующей сборке сайта — ночью или после обновления."
-              : "Правка в очереди, но запустить сборку не удалось. Применится при следующей сборке — ночью или после обновления.");
-          A.cur = null;
-          return reload();
-        });
-      }, function (e) {
-        A.busy = false;
-        Array.prototype.forEach.call(form.querySelectorAll("button"), function (b) { b.disabled = false; });
-        if (msg) msg.textContent = isDenied(e)
-          ? "Нет прав на запись правки. Скорее всего, в базе ещё не опубликованы обновлённые правила — напишите тому, кто ведёт сайт."
-          : errText(e);
-      });
-    }
-
-    function renderList() {
-      var q = norm(A.q);
-      var all = items();
-      var list = all.filter(function (it) {
-        if (!q) return true;
-        return norm([titleOf(it), it.collective || "", subOf(it), it.id].join(" ")).indexOf(q) >= 0;
-      });
-      var wrap = el("div", { class: "adm-list-wrap" });
-      if (q) {
-        wrap.append(el("div", { class: "adm-bar" },
-          el("span", { class: "adm-count", text: "Найдено: " + list.length + " из " + all.length }),
-          el("button", { type: "button", class: "linkbtn", text: "Сбросить поиск", onclick: function () { A.q = ""; draw(); } })));
-      }
-      if (!list.length) {
-        if (q) {
-          wrap.append(emptyState("Ничего не найдено", "По запросу «" + A.q + "» нет совпадений. Проверьте раскладку или сбросьте поиск.",
-            el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Сбросить поиск", onclick: function () { A.q = ""; draw(); } }), "⌕"));
-        } else {
-          var hint = A.tab === "concerts"
-            ? { icon: "▤", title: "Концертов пока нет", text: "Концерт появляется после заявки или правки в таблице. Начните с концерта — потом добавите его номера.", href: "add/#concert", action: "Добавить концерт" }
-            : A.tab === "people"
-            ? { icon: "☺", title: "Людей пока нет", text: "Люди появляются из номеров: постановщики, участники и замыкающие. Если в таблице они уже есть — обновите список в разделе «Сервис и сборка».", href: "admin/#adm-sync", action: "Открыть сервис" }
-            : { icon: "♪", title: "Номеров пока нет", text: "Номер можно добавить заявкой: название, направление и участники. После проверки он появится в каталоге.", href: "add/#number", action: "Добавить номер" };
-          wrap.append(emptyState(hint.title, hint.text, el("a", { class: "btn btn-s", href: ROOT + hint.href, text: hint.action }), hint.icon));
-        }
-        return wrap;
-      }
-      var ul = el("ul", { class: "adm-list" });
-      list.slice(0, 400).forEach(function (it) {
-        var base = titleOf(it) || "Без названия";
-        var label = A.tab === "numbers" && it.collective ? base + " — " + it.collective : base;
-        var kind = A.tab === "numbers" ? "number" : A.tab === "people" ? "person" : "concert";
-        var href = pageHref(kind, it.id);
-        var card = [el("span", { class: "adm-item-t", text: label || "Без названия" }),
-          subOf(it) ? el("span", { class: "adm-item-s", text: subOf(it) }) : null,
-          A.tab === "concerts" ? el("span", { class: "adm-item-id", text: it.id }) : null];
-        var li = el("li", { class: "adm-list-li" });
-        if (href) {
-          var link = el("a", { class: "adm-item", href: href, target: "_blank", rel: "noopener", "aria-label": "Открыть страницу: " + (label || "Без названия") });
-          card.forEach(function (c) { if (c) link.append(c); });
-          li.append(link, el("button", { type: "button", class: "btn btn-s btn-ghost adm-item-edit", text: "Править", onclick: function () { A.cur = it; draw(); } }));
-        } else {
-          var btn = el("button", { type: "button", class: "adm-item", onclick: function () { A.cur = it; draw(); } });
-          card.forEach(function (c) { if (c) btn.append(c); });
-          li.append(btn);
-        }
-        ul.append(li);
-      });
-      wrap.append(ul);
-      return wrap;
-    }
-
-    function statusChip(st) {
-      var map = { new: "в очереди", applied: "применено", error: "ошибка", approved: "принята · ждёт сборки", rejected: "отклонена", cancelled: "отменена" };
-      return el("span", { class: "adm-chip adm-chip-" + (st || "new"), text: map[st] || st || "—" });
-    }
-    function fmtStamp(ts) {
-      try { if (ts && ts.toDate) { var d = ts.toDate(); return d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); } } catch (e) { }
-      return "";
-    }
-
-    function renderOverview() {
-      var f = foldSection("overview", "Сводка", { open: true });
-      function cell(n, t, note) {
-        return el("div", { class: "adm-ov-box" }, el("b", { class: "adm-ov-n", text: String(n) }), el("span", { class: "adm-ov-t", text: t }), el("span", { class: "c-hint", text: note || "" }));
-      }
-      var cells = [];
-      if (can("submissions")) cells.push(cell((A.subs || []).filter(function (s) { return s.status === "new"; }).length, "новые заявки", "ждут проверки"));
-      if (can("catalog")) cells.push(cell((A.queue || []).filter(function (q) { return q.status === "new"; }).length, "правки в очереди", "уйдут при сборке"));
-      if (can("reports")) cells.push(cell((A.reports || []).filter(function (r) { return r.status === "new"; }).length, "жалобы", "на разбор"));
-      if (can("submissions")) cells.push(cell((A.userPhotos || []).filter(function (u) { return u.status === "pending"; }).length, "фото на проверке", "в разделе «Фото пользователей»"));
-      if (state.admin) cells.push(cell(claimsCount(), "страницы ждут решения", "заявки и споры"));
-      var ov = el("div", { class: "adm-ov" });
-      cells.forEach(function (c) { ov.append(c); });
-      f.body.append(ov);
-      f.body.append(el("p", { class: "c-hint", text: state.admin || can("build") ? "Правки и заявки применяются кнопкой «Собрать сайт сейчас» в разделе «Сборка сайта»." : "Правки и заявки применятся при следующей сборке сайта; её запускает администратор." }));
-      return f.root;
-    }
-
-    function renderQueue() {
-      /* В очереди — только новые и ошибочные правки. Применённые живут в «Истории правок»,
-         иначе счётчик и название раздела обманывают. */
-      var active = (A.queue || []).filter(function (q) { return q.status === "new" || q.status === "error"; });
-      var f = foldSection("queue", "Очередь правок", { open: true, count: active.length });
-      if (A.queueErr) {
-        f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать очередь. Проверьте права администратора и правила базы." }));
-        return f.root;
-      }
-      if (!active.length) {
-        f.body.append(el("p", { class: "c-hint", text: "Правок в очереди нет. Всё, что вы сохраните выше, появится здесь; применённые — в истории ниже." }));
-        return f.root;
-      }
-      var ul = el("ul", { class: "adm-queue-list" });
-      active.forEach(function (q) {
-        var item = adminItem(q.kind, q.targetId);
-        var named = pageTitle(q.kind, item, q.fields);
-        var nf = q.fields ? Object.keys(q.fields).length : 0;
-        var right = el("span", { class: "adm-queue-r" },
-          statusChip(q.status),
-          el("span", { class: "c-hint", text: fmtStamp(q.createdAt) }));
-        if (q.status === "new") {
-          right.append(el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отменить", onclick: function () {
-            if (!confirm("Отменить эту правку? В таблицу она не попадёт.")) return;
-            fb.f.updateDoc(fdoc("edits/" + q.id), { status: "cancelled", cancelledAt: fb.f.serverTimestamp(), cancelledBy: state.user.uid })
-              .then(function () { toast("Правка отменена."); return reload(); }, function (e) { toast(errText(e)); });
-          } }));
-        }
-        var before = {};
-        if (item) Object.keys(q.fields || {}).forEach(function (k) { before[k] = item[k]; });
-        ul.append(el("li", { class: "adm-queue-item" },
-          el("div", { class: "adm-q-head" },
-            el("span", { class: "adm-queue-t" }, kindLabel(q.kind), named ? ": " : null, named ? pageLink(q.kind, q.targetId, named) : null)),
-          diffBlock(q.kind, before, q.fields),
-          el("div", { class: "adm-q-foot" },
-            el("span", { class: "c-hint", text: nf + " пол." + (q.error ? " · ошибка: " + q.error : "") })),
-          right));
-      });
-      f.body.append(ul);
-      f.body.append(el("p", { class: "c-hint", text: "Сверху — что было в каталоге, снизу строки — какой станет запись после сборки." }));
-      return f.root;
-    }
-
-    function renderHistory() {
-      var done = (A.queue || []).filter(function (q) { return q.status === "applied"; });
-      var f = foldSection("history", "История правок", { open: false, count: done.length });
-      if (A.queueErr) {
-        f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать историю. Проверьте права администратора." }));
-        return f.root;
-      }
-      if (!done.length) {
-        f.body.append(el("p", { class: "c-hint", text: "Применённых правок пока нет. После первой сборки здесь появится история с откатом." }));
-        return f.root;
-      }
-      var ul = el("ul", { class: "adm-queue-list" });
-      done.forEach(function (q) {
-        var item = adminItem(q.kind, q.targetId);
-        var named = pageTitle(q.kind, item, q.fields);
-        var prev = q.prev || {}, keys = Object.keys(prev);
-        var after = {};
-        if (item) keys.forEach(function (k) { after[k] = item[k]; });
-        var right = el("span", { class: "adm-queue-r" },
-          statusChip("applied"),
-          el("span", { class: "c-hint", text: fmtStamp(q.appliedAt || q.createdAt) }));
-        if (keys.length) {
-          right.append(el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Откатить", onclick: function () {
-            if (!confirm("Вернуть прежние значения? Изменение уйдёт в таблицу после сборки.")) return;
-            var back = {};
-            keys.forEach(function (k) { back[k] = prev[k]; });
-            fb.f.addDoc(fcol("edits"), {
-              kind: q.kind, targetId: q.targetId, fields: back,
-              uid: state.user.uid, email: state.user.email || "",
-              createdAt: fb.f.serverTimestamp(), status: "new",
-              reverts: q.id, label: "Откат правки"
-            }).then(function () {
-              toast("Откат отправлен. Сайт обновится после сборки.");
-              dispatchBuild();
-              return reload();
-            }, function (e) { toast(errText(e)); });
-          } }));
-        } else {
-          right.append(el("span", { class: "c-hint", text: "без сохранённых значений" }));
-        }
-        ul.append(el("li", { class: "adm-queue-item" },
-          el("div", { class: "adm-q-head" },
-            el("span", { class: "adm-queue-t" }, kindLabel(q.kind), named ? ": " : null, named ? pageLink(q.kind, q.targetId, named) : null)),
-          diffBlock(q.kind, Object.keys(after).length ? after : null, prev),
-          el("div", { class: "adm-q-foot" }, el("span", { class: "c-hint", text: "сейчас → было" })),
-          right));
-      });
-      f.body.append(ul);
-      return f.root;
-    }
-
-    function renderSubs() {
-      var all = A.subs || [];
-      var fresh = all.filter(function (x) { return x.status === "new"; });
-      var waiting = all.filter(function (x) { return x.status === "approved"; });
-      var f = foldSection("subs", "Заявки с сайта", { open: !!fresh.length || !!waiting.length, count: fresh.length });
-      if (A.subsErr) {
-        f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать заявки. Проверьте права администратора и правила базы." }));
-        return f.root;
-      }
-      if (!all.length) {
-        f.body.append(emptyState("Заявок пока нет", "Всё, что пришлют через «Добавить в каталог» или «Дополнить номер», появится здесь до проверки.",
-          el("a", { class: "btn btn-s btn-ghost", href: ROOT + "add/#patch", text: "Дополнить номер" }), "✎"));
-        return f.root;
-      }
-      var ul = el("ul", { class: "adm-queue-list adm-subs-list" });
-      var search = el("input", { class: "c-input adm-subs-search", type: "search", placeholder: "Поиск: номер, концерт, автор, почта", "aria-label": "Поиск по заявкам" });
-      search.addEventListener("input", function () {
-        var q = norm(search.value);
-        Array.prototype.forEach.call(ul.children, function (li) {
-          li.hidden = !!q && norm(li.getAttribute("data-s") || "").indexOf(q) < 0;
-        });
-      });
-      function subRow(s) {
-        var flds = s.fields || {}, keys = Object.keys(flds);
-        var det = keys.map(function (k) { return fieldLabel(s.kind, k) + ": " + String(flds[k]).slice(0, 80); }).join("; ");
-        var right = el("span", { class: "adm-queue-r" });
-        if (s.status === "new") {
-          right.append(
-            el("button", { type: "button", class: "btn btn-s", text: "Принять", onclick: function () { decide(s, "approved"); } }),
-            el("button", { type: "button", class: "btn btn-s btn-ghost", text: "Отклонить", onclick: function () { decide(s, "rejected"); } }));
-        } else {
-          right.append(statusChip(s.status));
-        }
-        right.append(el("span", { class: "c-hint", text: fmtStamp(s.createdAt) }));
-        var item = adminItem(s.kind, s.targetId);
-        var title = pageTitle(s.kind, item, flds) || s.number || s.targetId || "";
-        if (!title || title === "new") {
-          title = s.number || flds.title || flds.name || flds.direction || "заявка";
-        }
-        ul.append(el("li", { class: "adm-queue-item", "data-s": norm([kindLabel(s.kind), title, s.concert, s.authorName, s.authorEmail, det].filter(Boolean).join(" ")) },
-          el("div", { class: "adm-q-head" }, el("span", { class: "adm-queue-t" }, kindLabel(s.kind), ": ", pageLink(s.kind, s.targetId, title))),
-          el("span", { class: "c-hint", text: [s.concert, s.authorName, s.authorEmail].filter(Boolean).join(" · ") + (keys.length ? " · " + keys.length + " пол." : "") }),
-          det ? el("span", { class: "c-hint adm-sub-det", text: det }) : null,
-          right));
-      }
-      fresh.forEach(subRow);
-      if (waiting.length) {
-        ul.append(el("li", { class: "adm-sub-sep", text: "Принятые — ждут сборки" }));
-        waiting.forEach(subRow);
-      }
-      f.body.append(search);
-      if (!fresh.length) f.body.append(el("p", { class: "c-hint", text: "Новых заявок нет." }));
-      f.body.append(ul);
-      return f.root;
-    }
-
-    function decide(s, status) {
-      if (A.subsBusy) return;
-      A.subsBusy = true;
-      fb.f.setDoc(fdoc("submissions/" + s.id), {
-        status: status,
-        approvedBy: state.user.email || state.user.uid,
-        approvedAt: fb.f.serverTimestamp()
-      }, { merge: true }).then(function () {
-        A.subsBusy = false;
-        if (status === "approved") {
-          /* Принятая заявка должна сразу уехать в таблицу: без этого она висела в разделе
-             «Заявки с сайта» до ручной сборки. Запускаем сборку только с правом «Сборка». */
-          if (can("build")) {
-            dispatchBuild().then(function (res) {
-              toast(res === "sent"
-                ? "Заявка принята. Сборка запущена — сайт обновится через пару минут."
-                : "Заявка принята и ждёт сборки: применится при следующей сборке сайта — ночью или после обновления.");
-              reload();
-            });
+      return jobs[name];
+    }
+    function checkAccess() {
+      if (!state.ready) return;
+      // После смены аккаунта не оставляем открытые формы с данными прошлого владельца.
+      if (identity && identity !== current()) { location.reload(); return; }
+      if (admin || add) {
+        var box = admin || add;
+        if (!state.user) {
+          checked = "";
+          clear(box).append(signInPrompt(admin ? "Войдите в кабинет" : "Войдите, чтобы добавить в каталог",
+            admin ? "Кабинет доступен администраторам и редакторам сайта." : "Войти можно через Google или по e-mail."));
+        } else if (admin && !isStaff()) {
+          if (checked !== state.user.uid) {
+            checked = state.user.uid;
+            clear(box).append(loadingState("Проверяем доступ…"));
+            loadMe(state.user, true).then(refreshViews);
             return;
           }
-          toast("Заявка принята и ждёт сборки: её запустит администратор или следующая сборка сайта.");
-          return reload();
-        }
-        toast("Заявка отклонена.");
-        return reload();
-      }, function (e) {
-        A.subsBusy = false;
-        toast(isDenied(e) ? "Нет прав на это действие. Проверьте правила базы." : errText(e));
-      });
-    }
-
-    /* Заявки на страницы: подтверждение, отзыв доступа и споры. Данные приходят из loadClaims. */
-    function claimsCount() { return A.claimsPending.length + A.claimsAppeals.length; }
-    function claimsWho(name) { return name || "без имени"; }
-    function claimsActionBtn(text, cls, fn) {
-      var b = el("button", { type: "button", class: cls, text: text });
-      b.addEventListener("click", function () {
-        if (A.claimsBusy) return;
-        A.claimsBusy = true; b.disabled = true;
-        Promise.resolve().then(fn).catch(function (e) {
-          toast(isDenied(e) ? "Нет прав на это действие. Проверьте правила базы." : errText(e));
-        }).then(function () { A.claimsBusy = false; if (b.isConnected) b.disabled = false; });
-      });
-      return b;
-    }
-    function claimsRow(pid, sub, acts) {
-      var box = el("div", { class: "acc-item-acts" });
-      (acts || []).forEach(function (b) { if (b) box.append(b); });
-      return el("li", { class: "acc-item" },
-        el("div", { class: "acc-item-main" },
-          el("a", { class: "acc-item-t", href: ROOT + "p/" + pid + "/", text: claimName(pid) }),
-          el("span", { class: "acc-item-s", text: sub })),
-        box);
-    }
-    function claimsHead(f, title, list) {
-      f.body.append(el("h3", { class: "adm-sub-t", text: title + (list.length ? " · " + list.length : "") }));
-    }
-    function renderClaims() {
-      var f = foldSection("claims", "Страницы и заявки", { open: claimsCount() > 0, count: claimsCount() });
-      f.body.append(el("p", { class: "adm-hint-text", text: "Заявка появляется, когда человек нажимает «Это моя страница». Проверьте, что аккаунт действительно его: откройте страницу и сравните имя. Здесь же отзывается доступ и решаются споры." }));
-      if (A.claimsErr) {
-        f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать заявки. Проверьте права администратора и правила базы." }));
-        return f.root;
+          clear(box).append(emptyState("Кабинет только для администраторов и редакторов", "Проверьте, что вошли с адресом из приглашения."));
+        } else { mount(admin ? "admin" : "add", box); return; }
+        if (window.SGSlow && window.SGSlow.done) window.SGSlow.done();
       }
-
-      claimsHead(f, "Ждут подтверждения", A.claimsPending);
-      if (!A.claimsPending.length) f.body.append(el("p", { class: "c-hint", text: "Новых заявок нет. Когда кто-то нажмёт «Это моя страница», заявка появится здесь." }));
-      else {
-        var pl = el("ul", { class: "acc-rows" });
-        A.claimsPending.forEach(function (c) {
-          pl.append(claimsRow(c.id, "аккаунт «" + claimsWho(c.name) + "»", [
-            claimsActionBtn("Подтвердить", "btn btn-s", function () {
-              if (!confirm("Подтвердить страницу «" + claimName(c.id) + "» для аккаунта «" + claimsWho(c.name) + "»?")) return;
-              return approveClaim(c.id, c.uid).then(claimFresh);
-            }),
-            claimsActionBtn("Отклонить", "linkbtn", function () {
-              if (!confirm("Отклонить заявку на страницу «" + claimName(c.id) + "»?")) return;
-              return fb.f.deleteDoc(fdoc("claims/" + c.id)).then(claimFresh);
-            })
-          ]));
+      if (number && state.user && can("catalog")) mount("editor");
+    }
+    views.push(checkAccess);
+    if (number) document.querySelectorAll("[data-inline-add]").forEach(function (a) {
+      a.addEventListener("click", function (event) {
+        if (!state.ready || !state.user) return;
+        event.preventDefault();
+        var key = current();
+        mount(can("catalog") ? "editor" : "suggest").then(function (open) {
+          if (open && key === current()) open();
         });
-        f.body.append(pl);
-      }
-
-      claimsHead(f, "Спорные страницы", A.claimsAppeals);
-      if (!A.claimsAppeals.length) f.body.append(el("p", { class: "c-hint", text: "Спорных страниц нет — все заявки поданы с одного аккаунта." }));
-      else {
-        var al = el("ul", { class: "acc-rows" });
-        A.claimsAppeals.forEach(function (a) {
-          var owner = A.claimsPending.concat(A.claimsApproved).filter(function (c) { return c.id === a.id; })[0];
-          var meta = "апелляция «" + claimsWho(a.name) + "»" + (a.email ? " · " + a.email : "") + (owner ? " · сейчас заявлена «" + claimsWho(owner.name) + "»" : "");
-          al.append(claimsRow(a.id, meta, [
-            claimsActionBtn("Передать страницу", "btn btn-s", function () {
-              if (!confirm("Передать «" + claimName(a.id) + "» аккаунту «" + claimsWho(a.name) + "»? Прежняя заявка будет заменена.")) return;
-              return fb.f.updateDoc(fdoc("claims/" + a.id), { uid: a.uid, name: a.name, status: "approved" })
-                .then(function () { return fb.f.deleteDoc(fdoc("appeals/" + a.id)); })
-                .then(function () { cdrop("admin:"); cdrop("pub:claim:" + a.id); return reload(); });
-            }),
-            claimsActionBtn("Отклонить", "linkbtn", function () {
-              if (!confirm("Отклонить апелляцию на страницу «" + claimName(a.id) + "»?")) return;
-              return fb.f.deleteDoc(fdoc("appeals/" + a.id)).then(claimFresh);
-            })
-          ]));
-        });
-        f.body.append(al);
-      }
-
-      claimsHead(f, "Подтверждённые страницы", A.claimsApproved);
-      if (!A.claimsApproved.length) f.body.append(el("p", { class: "c-hint", text: "Подтверждённых страниц пока нет. Подтвердите заявку — и страница появится здесь, чтобы можно было отозвать доступ." }));
-      else {
-        var apl = el("ul", { class: "acc-rows" });
-        A.claimsApproved.forEach(function (c) {
-          apl.append(claimsRow(c.id, "аккаунт «" + claimsWho(c.name) + "»", [
-            claimsActionBtn("Отозвать доступ", "linkbtn", function () {
-              if (!confirm("Отозвать доступ у «" + claimsWho(c.name) + "» к странице «" + claimName(c.id) + "»?")) return;
-              return fb.f.deleteDoc(fdoc("claims/" + c.id)).then(claimFresh);
-            })
-          ]));
-        });
-        f.body.append(apl);
-      }
-      return f.root;
-    }
-
-    /* Список людей и номеров из catalog.json: по нему правила узнают постановщиков. */
-    function loadCatalog(fresh) {
-      if (A.catalog && !fresh) return Promise.resolve(A.catalog);
-      return fetch(ROOT + "catalog.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) { A.catalog = j; return j; });
-    }
-    function syncList(force, quiet) {
-      if (A.syncBusy) return Promise.resolve();
-      A.syncBusy = true;
-      if (!quiet) { A.syncMsg = "Обновляем…"; draw(); }
-      return loadCatalog(force).then(function (cat) {
-        if (!cat || !cat.people) throw new Error("Не удалось прочитать catalog.json.");
-        return fb.f.getDoc(fdoc("meta/sync")).then(function (m) {
-          if (!force && m.exists() && m.data().hash === cat.sync_hash) return "Список уже актуален.";
-          var people = cat.people || [], nums = cat.numbers || [];
-          return Promise.all([fb.f.getDocs(fcol("people")), fb.f.getDocs(fcol("numbers"))]).then(function (old) {
-            var ops = [];
-            people.forEach(function (p) { ops.push(["set", "people/" + p.id, { name: p.name, nameKey: norm(p.name), isDirector: !!p.director }]); });
-            nums.forEach(function (n) { ops.push(["set", "numbers/" + n.id, { title: n.title, directors: n.director_ids || [] }]); });
-            var keepP = {}, keepN = {};
-            people.forEach(function (p) { keepP[p.id] = 1; }); nums.forEach(function (n) { keepN[n.id] = 1; });
-            old[0].forEach(function (d) { if (!keepP[d.id]) ops.push(["del", "people/" + d.id]); });
-            old[1].forEach(function (d) { if (!keepN[d.id]) ops.push(["del", "numbers/" + d.id]); });
-            ops.push(["set", "meta/sync", { hash: cat.sync_hash, generated: cat.generated || "", at: fb.f.serverTimestamp() }]);
-            var chunks = [];
-            for (var i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
-            return chunks.reduce(function (p, chunk) {
-              return p.then(function () {
-                var b = fb.f.writeBatch(fb.db);
-                chunk.forEach(function (o) {
-                  if (o[0] === "set") b.set(fdoc(o[1]), o[2], o[1] === "meta/sync" ? { merge: true } : undefined);
-                  else b.delete(fdoc(o[1]));
-                });
-                return b.commit();
-              });
-            }, Promise.resolve()).then(function () { return "Список обновлён: людей " + people.length + ", номеров " + nums.length + "."; });
-          });
-        });
-      }).then(function (msg) {
-        if (!quiet || /обновлён/.test(msg)) A.syncMsg = msg;
-      }, function (e) {
-        if (!quiet) A.syncMsg = isDenied(e) ? "Нет прав на это действие. Проверьте правила базы." : errText(e);
-      }).then(function () {
-        A.syncBusy = false;
-        if (!quiet || A.syncMsg) draw();
       });
-    }
-    function recountCounters() {
-      if (A.buzzBusy) return;
-      if (!confirm("Сервис прочитает все видимые комментарии и все оценки сайта. Чем их больше, тем больше расход бесплатного лимита чтений. " + recountWhen() + " Пересчитать сейчас?")) return;
-      A.buzzBusy = true; A.buzzMsg = "Считаем…"; draw();
-      recountBuzz().then(function (m) { A.buzzMsg = m; }, function (e) {
-        A.buzzMsg = isDenied(e) ? "Нет прав на это действие." : errText(e);
-      }).then(function () { cdrop("hot:"); A.buzzBusy = false; draw(); });
-    }
-
-    function renderSync() {
-      var f = foldSection("sync", "Сервис", { open: false });
-      var syncMsg = el("p", { class: "adm-msg", role: "status", text: A.syncMsg, hidden: !A.syncMsg });
-      f.body.append(
-        el("h3", { class: "adm-sub-t", text: "Список людей и номеров" }),
-        el("p", { class: "adm-hint-text", text: "Сервис узнаёт постановщиков и замыкающих из таблицы. Нажмите кнопку после правок в таблице и обновления сайта — например, когда добавили нового человека." }),
-        el("div", { class: "adm-row" },
-          el("button", { type: "button", class: "btn", text: A.syncBusy ? "Обновляем…" : "Обновить список", disabled: !!A.syncBusy, onclick: function () { syncList(true, false); } })),
-        syncMsg);
-
-      f.body.append(
-        el("h3", { class: "adm-sub-t", text: "Счётчики комментариев и оценок" }),
-        el("p", { class: "adm-hint-text", text: "Один пересчёт читает все видимые комментарии и все оценки сайта. Это самое дорогое действие для бесплатного лимита Firebase (50 000 чтений в сутки) — не чаще раза в неделю." }),
-        el("p", { class: "c-hint", text: recountWhen() }),
-        el("div", { class: "adm-row" },
-          el("button", { type: "button", class: "btn", text: A.buzzBusy ? "Считаем…" : "Пересчитать обсуждаемое и оценки", disabled: !!A.buzzBusy, onclick: recountCounters })),
-        el("p", { class: "adm-msg", role: "status", text: A.buzzMsg, hidden: !A.buzzMsg }));
-      return f.root;
-    }
-
-    /* Сборка — отдельное право: каталог можно править, не публикуя. Ключ GitHub лежит в meta/sync,
-       читают его только администратор, но поле ввода показываем только администратору. */
-    function renderBuild() {
-      var f = foldSection("build", "Сборка сайта", { open: false });
-      var pat = (A.meta && A.meta.ghPat) || "";
-      var msg = el("span", { class: "adm-msg", role: "status" });
-      if (A.metaErr) f.body.append(el("p", { class: "c-hint", text: "Не удалось прочитать настройки сборки. Проверьте правила базы." }));
-      if (state.admin) {
-        var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
-        f.body.append(
-          el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, нужен токен GitHub (право Actions: write). Он хранится в базе и доступен только администраторам; на странице поле пустое — сохранённый токен не показывается." }),
-          el("div", { class: "adm-row" }, inp,
-            el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
-              var v = inp.value.trim();
-              fb.f.setDoc(fdoc("meta/sync"), { ghPat: v, ghPatUpdated: fb.f.serverTimestamp(), by: state.user.uid }, { merge: true }).then(function () {
-                if (A.meta) A.meta.ghPat = v;
-                msg.textContent = v ? "Токен сохранён." : "Токен удалён.";
-                toast(v ? "Токен сохранён" : "Токен удалён");
-              }, function (e) { msg.textContent = isDenied(e) ? "Нет прав на это действие." : errText(e); });
-            } })),
-          el("p", { class: "adm-hint-text", text: "Где взять токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → новый токен с доступом к репозиторию catalog и правом Actions: Read and write." }));
-      } else {
-        f.body.append(el("p", { class: "adm-hint-text", text: "Ключ GitHub задаёт администратор. Кнопка запускает сборку с ним; сам ключ здесь не показывается." }));
-      }
-      f.body.append(
-        el("p", { class: "c-hint", text: pat ? "Сборка настроена: запускайте её после правок в каталоге, заявках или таблице." : "Ключ ещё не задан: сборку кнопкой запустить нельзя, но принятые правки применятся при следующей сборке." }),
-        el("div", { class: "adm-row" },
-          el("button", { type: "button", class: "btn", text: "Собрать сайт сейчас", onclick: function () {
-            msg.textContent = "Запускаем сборку…";
-            dispatchBuild().then(function (res) {
-              msg.textContent = res === "sent" ? "Сборка запущена — сайт обновится через пару минут."
-                : res === "cron" ? (state.admin ? "Токен не задан — кнопка не может запустить сборку. Принятые правки применятся при следующей сборке: ночью или после обновления сайта." : "Ключ не настроен: попросите администратора добавить токен.")
-                  : "Не получилось запустить сборку: проверьте токен или права.";
-            });
-          } })),
-        msg);
-      return f.root;
-    }
-
-    function draw() {
-      clear(box);
-      /* вход пришёл после запуска страницы: разделы админки ещё не читались */
-      if (!state.user) { A.data = null; A.cur = null; A.booted = ""; A.synced = false; }
-      else if (state.ready && isStaff() && A.booted !== state.user.uid) {
-        A.data = null; A.cur = null; A.booted = state.user.uid;
-        A.synced = false;
-        A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = [];
-        reload();
-      }
-      if (window.SGSlow && window.SGSlow.done && state.ready) window.SGSlow.done();
-      if (!state.ready) { box.append(loadingState("Проверяем вход…")); return; }
-      if (!state.user) {
-        box.append(signInPrompt("Войдите в кабинет", "Кабинет доступен администраторам и редакторам сайта. Войти можно через Google или по e-mail."));
-        return;
-      }
-      if (!isStaff()) {
-        /* свежий вход по приглашению: если роль ещё не подтянулась, перечитываем её один раз */
-        if (state.user && !A.roleChecked) {
-          A.roleChecked = true;
-          box.append(loadingState("Проверяем доступ…"));
-          loadMe(state.user, true).then(refreshViews);
-          return;
-        }
-        box.append(emptyState("Кабинет только для администраторов и редакторов",
-          "Ваш аккаунт не отмечен как администратор или редактор. Если вам выдавали права — войдите той почтой, на которую пришло приглашение, или напишите тому, кто ведёт каталог.",
-          el("a", { class: "btn btn-s", href: ROOT + "settings/", text: "Настройки профиля" })));
-        return;
-      }
-      if (can("catalog")) {
-      if (A.dataErr) {
-        box.append(errorState("Не удалось загрузить каталог.", function () { A.dataErr = false; loadData().then(draw); }));
-        return;
-      }
-      if (!A.data) { box.append(loadingState("Загружаем каталог…")); loadData().then(draw); return; }
-
-      var head = el("div", { class: "adm-tools" });
-      var tabs = el("nav", { class: "adm-tabs", "aria-label": "Что правим" });
-      [["numbers", "Номера"], ["concerts", "Концерты"], ["people", "Люди"]].forEach(function (t) {
-        tabs.append(el("button", {
-          type: "button", class: "adm-tab" + (A.tab === t[0] ? " is-on" : ""), text: t[1],
-          onclick: function () { if (A.tab === t[0]) return; A.tab = t[0]; A.cur = null; A.q = ""; draw(); }
-        }));
-      });
-      var search = el("input", { class: "adm-in adm-search", type: "search", placeholder: "Поиск по названию или ID" });
-      search.value = A.q;
-      search.addEventListener("input", function () {
-        A.q = search.value;
-        if (A.cur) return;   // не перерисовываем форму из-под руки
-        var slotEl = document.getElementById("adm-list-slot");
-        if (slotEl) { clear(slotEl); slotEl.append(renderList()); }
-      });
-      head.append(tabs, search);
-      box.append(head);
-      if (A.cur) {
-        box.append(renderForm());
-      } else {
-        var tabTitles = { numbers: "Номера", concerts: "Концерты", people: "Люди" };
-        var totalItems = items().length;
-        var listFold = foldSection("list-" + A.tab, tabTitles[A.tab] + " каталога", { open: false, count: totalItems });
-        var slotEl = el("div", { class: "adm-list-slot", id: "adm-list-slot" });
-        slotEl.append(renderList());
-        listFold.body.append(slotEl);
-        box.append(listFold.root);
-      }
-      }
-      /* каждый видит только свои разделы: права приходят из admins/{uid}.perms */
-      var parts = [renderOverview()];
-      if (can("submissions")) parts.push(renderSubs());
-      if (can("reports")) parts.push(renderReports());
-      if (can("submissions")) parts.push(renderAvatars());
-      if (can("catalog")) parts.push(renderQueue(), renderHistory());
-      if (can("build")) parts.push(renderBuild());
-      if (state.admin) parts.push(renderClaims(), renderEditors(), renderSync());
-      box.append.apply(box, parts);
-    }
-
-    views.push(draw);
+    });
   }
 
   /* ------------------------------------------------------------ запуск */
   var slot = document.getElementById("auth-slot");
   load().then(function () {
-    initNumber(); initNumberEdit(); initPlaylistAdd(); initPerson(); initUserPage(); initPlPage(); initSettings(); initHot(); initAdd(); initAdmin();
+    initNumber(); initOptionalPages(); initPlaylistAdd(); initPerson(); initUserPage(); initPlPage(); initSettings(); initHot();
     views.unshift(drawAuth);
     fb.a.onAuthStateChanged(fb.auth, function (user) { loadMe(user).then(refreshViews); });
   }, function (e) {
