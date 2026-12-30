@@ -89,6 +89,7 @@
     if (!fresh) { var hit = cget(key, ttl); if (hit) return Promise.resolve(hit.v); }
     return fetchFn().then(function (v) { cput(key, v); return v; }, function (e) {
       /* нет сети или сервис не отвечает: показываем сохранённое раньше, каким бы старым оно ни было */
+      if (e.code === "permission-denied" || e.code === "failed-precondition") throw e;
       var old = cget(key, Infinity);
       if (old) return old.v;
       throw e;
@@ -215,23 +216,34 @@
       return sdk(SDK_FALLBACK);
     }).then(function (m) {
       var app = m[0].initializeApp(CFG);
-      /* Кэш Firestore в браузере (IndexedDB): страницы и данные открываются быстрее,
-         повторный заход и работа без сети не требуют загрузки заново. Если браузер не
-         поддерживает — работаем как раньше, без кэша. */
-      var db;
-      try {
-        db = m[2].initializeFirestore(app, {
-          localCache: m[2].persistentLocalCache({ tabManager: m[2].persistentMultipleTabManager() })
-        });
-      } catch (e) {
-        if (window.console) console.warn("Кэш Firestore недоступен, работаю без него", e);
-        db = m[2].getFirestore(app);
-      }
+      // Не оставляем приватные документы и снимок редактора в IndexedDB на общем устройстве.
+      var db = m[2].initializeFirestore(app, { localCache: m[2].memoryLocalCache() });
       fb = { a: m[1], f: m[2], auth: m[1].getAuth(app), db: db };
     });
   }
 
   function fdoc(path) { return fb.f.doc.apply(null, [fb.db].concat(path.split("/"))); }
+  function loadCatalogForm(editor) {
+    if (!editor) return fetch(ROOT + "forms.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("forms.json " + r.status);
+      return r.json();
+    });
+    // Только сервер, без отката к ранее сохранённой копии после отзыва прав.
+    function get(id) {
+      return fb.f.getDocFromServer(fdoc("editorData/" + id)).then(function (s) {
+        if (!s.exists()) throw new Error("Данные редактора ещё не опубликованы");
+        return s.data();
+      });
+    }
+    return get("current").then(function (meta) {
+      return Promise.all(Array.from({ length: meta.parts }, function (_, i) {
+        return get("part-" + i).then(function (part) {
+          if (part.version !== meta.version) throw new Error("Каталог обновился. Повторите загрузку.");
+          return part.text;
+        });
+      }));
+    }).then(function (parts) { return JSON.parse(parts.join("")); });
+  }
   function fcol(name) { return fb.f.collection(fb.db, name); }
 
   /* ------------------------------------------------------------ лимиты
@@ -492,7 +504,27 @@
     t.textContent = text; t.hidden = false;
     clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 9000);
   }
-  function signOut() { cdrop("me:"); cdrop("ua:"); return fb.a.signOut(fb.auth); }
+  function clearPrivateState() {
+    avatars = {}; avatarsBig = {}; avatarStatus = {}; nicks = {}; realNames = {}; userLinks = {};
+    ["me:", "ua:", "pub:claim:", "user:claims:", "admin:", "comments:"].forEach(cdrop);
+    avatarPending = {};
+    try {
+      var st = store();
+      for (var i = st.length - 1; i >= 0; i--) {
+        var k = st.key(i);
+        if (k && k.startsWith("sg:draft:")) st.removeItem(k);
+      }
+    } catch (e) { }
+  }
+  // Старые общие записи claims больше не читаем и убираем из кэша.
+  try {
+    var legacyStore = store();
+    for (var oldIndex = legacyStore.length - 1; oldIndex >= 0; oldIndex--) {
+      var oldKey = legacyStore.key(oldIndex);
+      if (oldKey && /^sg:(pub:claim:|user:claims:)/.test(oldKey)) legacyStore.removeItem(oldKey);
+    }
+  } catch (e) { }
+  function signOut() { return fb.a.signOut(fb.auth).then(clearPrivateState); }
 
   var avatars = {};   // uid → картинка (строка) или "" если фото нет
   var avatarsBig = {}; // uid → крупное фото (300 px) для страницы человека; маленькое — в avatars
@@ -516,26 +548,28 @@
   function claimInvite(user) {
     var email = (user && user.email ? user.email : "").toLowerCase();
     if (!email) return Promise.resolve(null);
-    return fb.f.getDoc(fdoc("invites/" + email)).then(function (s) {
-      if (!s.exists()) return null;
-      var inv = s.data() || {};
-      if (inv.status && inv.status !== "pending") return null;
-      var perms = (inv.perms || []).filter(function (p) { return PERMS[p]; });
-      var name = String(user.displayName || inv.name || "").slice(0, 100);
-      return fb.f.setDoc(fdoc("admins/" + user.uid), {
-        role: "editor", email: email, name: name, perms: perms, addedAt: fb.f.serverTimestamp()
-      }).then(function () { return fb.f.deleteDoc(fdoc("invites/" + email)); })
-        .then(function () { return { role: "editor", perms: perms }; });
-    }, function () { return null; });
+    if (!user.emailVerified) return Promise.resolve(null);
+    return fb.f.runTransaction(fb.db, async function (tx) {
+      var ref = fdoc("invites/" + email), snap = await tx.get(ref);
+      if (!snap.exists()) return null;
+      var inv = snap.data();
+      if (inv.status !== "pending" || inv.role !== "editor") return null;
+      var member = { role: "editor", email: email, name: String(user.displayName || "").slice(0, 100),
+        perms: inv.perms, addedAt: fb.f.serverTimestamp() };
+      tx.set(fdoc("admins/" + user.uid), member);
+      tx.delete(ref);
+      return member;
+    });
   }
   function applyMember(v) {
-    if (v === true) v = { role: "admin" };   // старый кэш хранил только «да/нет»
+    if (!v || !["admin", "editor"].includes(v.role)) v = null;
     state.member = v || null;
-    state.role = v ? (v.role || "admin") : null;
+    state.role = v ? v.role : null;
     state.admin = state.role === "admin";
     state.perms = normPerms(v && v.perms);
   }
   function loadMe(user, fresh) {
+    if (state.user && (!user || user.uid !== state.user.uid)) clearPrivateState();
     state.user = user; applyMember(null); state.claims = {};
     /* запоминаем, что человек входил: при следующем заходе кружок аватарки виден сразу, ещё до ответа сервиса */
     try { if (user) { window.localStorage.setItem("sg:signed", "1"); document.documentElement.setAttribute("data-signed", "1"); } else { window.localStorage.removeItem("sg:signed"); document.documentElement.removeAttribute("data-signed"); } } catch (e) { }
@@ -545,13 +579,13 @@
     var refreshed = user.reload ? user.reload().catch(function () { }) : Promise.resolve();
     return refreshed.then(function () {
     return Promise.all([
-      cached("me:" + uid + ":role", TTL.pub, fresh, function () {
-        return fb.f.getDoc(fdoc("admins/" + uid)).then(function (s) {
+      Promise.resolve().then(function () {
+        return fb.f.getDocFromServer(fdoc("admins/" + uid)).then(function (s) {
           return s.exists() ? s.data() : claimInvite(user);
         }).then(function (d) {
           if (!d) return null;
           return {
-            role: d.role === "editor" ? "editor" : "admin",
+            role: d.role,
             perms: normPerms(d.perms)
           };
         });
@@ -577,7 +611,7 @@
   /* Файл avatars.json собирается при сборке сайта (tools/export_public.py):
      в нём фото, ники, имена и ссылки всех пользователей. Читаем один раз,
      поэтому страницы не делают по запросу в Firestore на каждого автора.
-     Если файла нет (старая сборка), тихо возвращаемся к чтению из базы. */
+     До первой выгрузки показываем инициалы. */
   var staticUsers = null, staticUsersJob = null;
   function loadStaticUsers() {
     if (staticUsers) return Promise.resolve(staticUsers);
@@ -592,45 +626,28 @@
     avatars[u] = a || ""; nicks[u] = n || ""; realNames[u] = m || ""; userLinks[u] = l || {};
     if (s !== undefined) avatarStatus[u] = s || "";
   }
-  /* фото пользователей: users/{uid}.avatar, маленькая картинка. Из avatars.json, при промахе — из базы одним запросом. */
+  /* фото пользователей: users/{uid}.avatar, маленькая картинка. Из публичной выгрузки. */
   function loadAvatars(uids, fresh) {
-    return loadStaticUsers().then(function (fixed) {
-      var need = [];
-      uids.forEach(function (u) {
-        if (!u || (!fresh && avatars[u] !== undefined)) return;
-        var hit = fresh ? null : cget("ua:" + u, TTL.avatar);
-        if (hit) { useUser(u, hit.v.a, hit.v.n, hit.v.m, hit.v.l, hit.v.s); return; }
-        var f = fixed[u];
-        if (f && !fresh) { useUser(u, f.a, f.n, f.m, f.l, f.s); putUA(u); return; }
-        if (need.indexOf(u) === -1) need.push(u);
+    var self = state.user && state.user.uid;
+    var ids = Array.from(new Set(uids.filter(Boolean)));
+    var tasks = [];
+    if (self && ids.includes(self) && (fresh || avatars[self] === undefined)) {
+      tasks.push(fb.f.getDocFromServer(fdoc("users/" + self)).then(function (doc) {
+        if (!state.user || self !== state.user.uid) return;
+        var x = doc.exists() ? doc.data() : {}, st = x.avatarStatus || "";
+        avatarPending[self] = st === "pending" ? (x.avatarBig || x.avatar || "") : "";
+        avatarsBig[self] = st === "approved" ? (x.avatarBig || x.avatar || "") : "";
+        useUser(self, st === "approved" ? x.avatar : "", x.nick, x.name, x.links, st);
+      }).catch(function () { /* сеть недоступна: не используем чужую копию */ }));
+    }
+    var others = ids.filter(function (id) { return id !== self && (fresh || avatars[id] === undefined); });
+    if (others.length) tasks.push(loadStaticUsers().then(function (fixed) {
+      others.forEach(function (id) {
+        var f = fixed[id] || {};
+        useUser(id, f.a, f.n, f.m, f.l);
       });
-      if (!need.length) return;
-      var jobs = [];
-      for (var i = 0; i < need.length; i += 30) {
-        (function (chunk) {
-          jobs.push(fb.f.getDocs(fb.f.query(fcol("users"), fb.f.where(fb.f.documentId(), "in", chunk))).then(function (s) {
-            var got = {}, gotBig = {}, gotN = {}, gotM = {}, gotL = {};
-            s.forEach(function (d) {
-              var x = d.data(), st = x.avatarStatus || "approved";
-              avatarStatus[d.id] = st;
-              /* фото на проверке владелец видит у себя, остальные — только после одобрения */
-              if (state.user && state.user.uid === d.id) {
-                avatarPending[d.id] = st === "pending" ? (x.avatarBig || x.avatar || "") : "";
-              }
-              got[d.id] = st === "approved" ? (x.avatar || "") : "";
-              gotBig[d.id] = st === "approved" ? (x.avatarBig || x.avatar || "") : "";
-              gotN[d.id] = x.nick || ""; gotM[d.id] = x.name || ""; gotL[d.id] = x.links || {};
-            });
-            chunk.forEach(function (u) {
-              useUser(u, got[u], gotN[u], gotM[u], gotL[u], avatarStatus[u]);
-              if (gotBig[u]) avatarsBig[u] = gotBig[u];
-              putUA(u);
-            });
-          }, function () { chunk.forEach(function (u) { if (avatars[u] === undefined) useUser(u, "", "", "", {}); }); }));
-        })(need.slice(i, i + 30));
-      }
-      return Promise.all(jobs);
-    });
+    }));
+    return Promise.all(tasks);
   }
   function hue(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
   /* круглая картинка: фото или первая буква имени */
@@ -686,8 +703,7 @@
   function commentCount(uid, fresh) {
     return cached("user:ccount:" + uid, TTL.userPage, fresh === true, function () {
       var q = fb.f.query(fcol("comments"), fb.f.where("uid", "==", uid), fb.f.where("status", "==", "visible"));
-      if (fb.f.getCountFromServer) return fb.f.getCountFromServer(q).then(function (s) { return s.data().count; });
-      return fb.f.getDocs(q).then(function (s) { return s.size; });
+      return fb.f.getCountFromServer(q).then(function (s) { return s.data().count; });
     });
   }
 
@@ -722,8 +738,9 @@
   function approveClaim(pid, uid) {
     return fb.f.updateDoc(fdoc("claims/" + pid), { status: "approved" }).then(function () {
       cdrop("me:"); cdrop("pub:"); cdrop("admin:");
-      return Promise.all([loadAvatars([uid], true), profileCached(pid, true)]).then(function () {
-        var a = avatarsBig[uid] || avatars[uid];
+      return fb.f.getDocFromServer(fdoc("users/" + uid)).then(function (snap) {
+        var user = snap.exists() ? snap.data() : {};
+        var a = user.avatarStatus === "approved" && (user.avatarBig || user.avatar);
         if (a) return writeProfile(pid, { avatar: a });
       }).catch(function () { });
     });
@@ -743,7 +760,7 @@
         b.set(fdoc("users/" + u.uid), { avatar: r[0], avatarStatus: "pending", avatarBig: r[1], updatedAt: fb.f.serverTimestamp() }, { merge: true });
         bumpUsage(b, "m", cur, "avatars");
         return b.commit().then(function () {
-          avatars[u.uid] = ""; avatarStatus[u.uid] = "pending"; avatarPending[u.uid] = r[1]; putUA(u.uid); cdrop("comments:");
+          avatarsBig[u.uid] = ""; avatars[u.uid] = ""; avatarStatus[u.uid] = "pending"; avatarPending[u.uid] = r[1]; putUA(u.uid); cdrop("comments:");
           toast("Фото отправлено на проверку администратору. После одобрения появится у комментариев и на вашей странице.");
         }).then(function () { refreshViews(); return r[1]; });
       });
@@ -751,8 +768,8 @@
   }
   function clearMyAvatar() {
     var u = state.user;
-    return fb.f.setDoc(fdoc("users/" + u.uid), { avatar: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() }, { merge: true }).then(function () {
-      avatars[u.uid] = ""; avatarStatus[u.uid] = ""; avatarPending[u.uid] = ""; putUA(u.uid); cdrop("comments:");
+    return fb.f.setDoc(fdoc("users/" + u.uid), { avatar: "", avatarBig: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() }, { merge: true }).then(function () {
+      avatarsBig[u.uid] = ""; avatars[u.uid] = ""; avatarStatus[u.uid] = ""; avatarPending[u.uid] = ""; putUA(u.uid); cdrop("comments:");
       return Promise.all(approvedPids().map(function (pid) { return writeProfile(pid, { avatar: "" }); }));
     }).then(function () { refreshViews(); });
   }
@@ -1094,7 +1111,7 @@
     try { var sv = store() && store().getItem("sg:sort"); if (sv === "new" || sv === "old" || sv === "top") sortMode = sv; } catch (e) { }
     var PAGE = 5;                 // сколько комментариев подгружаем за раз
     var commentsDone = false;     // «Показать ещё» больше нечего грузить
-    var lastMs = 0;               // createdAt последнего загруженного комментария (для следующей страницы)
+    var cursor = null; // точный курсор последнего документа
     /* Кэш комментариев зависит от активности номера: свежие отзывы — 30 минут,
        были в этом веке, но не на этой неделе — 6 часов, совсем тихие — сутки.
        Время последнего отзыва запоминаем сами при загрузке, поэтому лишних чтений нет. */
@@ -1130,69 +1147,55 @@
     root.append(form, sumBox, moments, sortBar, list, photosBox);
     if (commentsTitle) root.insertBefore(commentsTitle, sortBar);
 
-    function commentsKey() { return "comments:" + nid + (state.admin ? ":a" : state.user ? ":" + state.user.uid : ""); }
-    function docToComment(d) { var x = d.data(); x.id = d.id; return x; }
-    /* Первая страница или следующая. Порядок по createdAt, чтобы работала startAfter.
-       «Популярные» (по лайкам) не пагинируется: грузим целиком, как раньше. */
-    function commentsQuery(limit, afterMs) {
-      var q = state.admin
-        ? fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid))
-        : fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid), fb.f.where("status", "==", "visible"));
-      q = fb.f.query(q, fb.f.orderBy("createdAt", sortMode === "new" ? "desc" : "asc"));
-      q = fb.f.query(q, fb.f.limit(limit));
-      if (afterMs) q = fb.f.query(q, fb.f.startAfter(fb.f.Timestamp.fromMillis(afterMs)));
-      return q;
+    var pageGeneration = 0;
+    function commentsKey() {
+      return "comments:" + nid + ":v4:" + sortMode + ":" +
+        (state.admin ? "admin:" : "public:") + (state.user ? state.user.uid : "");
     }
-    function fetchPage(limit, afterMs) {
-      return fb.f.getDocs(commentsQuery(limit, afterMs)).then(function (s) {
-        var list = s.docs.map(docToComment);
-        markLastComment(list);
-        return { list: list, lastMs: list.length ? ms(list[list.length - 1]) : (afterMs || 0), all: false };
-      }, function (e) {
-        /* нет составного индекса (numberId+createdAt) — откатываемся к загрузке всех без сортировки */
-        if (e && (e.code === "failed-precondition" || /index/i.test(String(e.message || "")))) {
-          var q0 = state.admin
-            ? fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid))
-            : fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid), fb.f.where("status", "==", "visible"));
-          return fb.f.getDocs(q0).then(function (s) { var all = s.docs.map(docToComment); markLastComment(all); return { list: all, lastMs: 0, all: true }; });
-        }
-        throw e;
-      });
+    function docToComment(d) { var x = d.data(); x.id = d.id; return x; }
+    function fetchPage(limit, cursor) {
+      var f = fb.f, top = sortMode === "top", dir = sortMode === "new" ? "desc" : "asc";
+      var q = f.query(fcol("comments"), f.where("numberId", "==", nid));
+      if (!state.admin) q = f.query(q, f.where("status", "==", "visible"));
+      if (top) q = f.query(q, f.orderBy("likeCount", "desc"));
+      return orderedPage(q, "createdAt", dir, top, cursor, limit, docToComment);
     }
     function loadComments(fresh) {
-      comments = []; commentsDone = false; lastMs = 0;
-      var key = commentsKey();
-      var fetchFn;
-      if (sortMode === "top") {
-        var q0 = state.admin
-          ? fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid))
-          : fb.f.query(fcol("comments"), fb.f.where("numberId", "==", nid), fb.f.where("status", "==", "visible"));
-        fetchFn = function () { return fb.f.getDocs(q0).then(function (s) { var all = s.docs.map(docToComment); markLastComment(all); return { list: all, lastMs: 0, all: true }; }); };
-      } else {
-        fetchFn = function () { return fetchPage(PAGE, 0); };
-      }
-      return cached(key, commentsTTL(), fresh, fetchFn).then(function (p) {
-        comments = p.list || [];
-        lastMs = p.lastMs || 0;
-        commentsDone = p.all || comments.length < PAGE;
+      var generation = ++pageGeneration, key = commentsKey();
+      comments = []; commentsDone = false; cursor = null;
+      var fetchFn = function () { return fetchPage(PAGE, null); };
+      var result = state.admin ? fetchFn() : cached(key, commentsTTL(), fresh, fetchFn);
+      return result.then(function (p) {
+        if (generation !== pageGeneration || key !== commentsKey()) return;
+        comments = p.list;
+        markLastComment(comments);
+        cursor = p.cursor;
+        commentsDone = !cursor || comments.length < PAGE;
         loaded = true; fail = "";
         return Promise.all([loadAvatars(comments.map(function (c) { return c.uid; })), loadMyLikes(fresh), loadRatings(fresh)]);
-      }, function (e) { loaded = true; fail = errText(e); });
+      }).catch(function (e) {
+        if (generation !== pageGeneration) return;
+        loaded = true; fail = errText(e);
+        if (e.code === "failed-precondition") fail = "index";
+      });
     }
-    /* «Показать ещё» — догружаем следующую страницу и дописываем кэш. */
     function loadMoreComments() {
-      if (commentsDone || sortMode === "top") return Promise.resolve();
-      return fetchPage(PAGE, lastMs).then(function (p) {
-        var list = p.list || [];
-        if (list.length) {
-          comments = comments.concat(list);
-          lastMs = p.lastMs || 0;
-          commentsDone = p.all || list.length < PAGE;
-          cput(commentsKey(), { list: comments, lastMs: lastMs });
-          return Promise.all([loadAvatars(list.map(function (c) { return c.uid; })), loadRatings(true)]);
-        }
-        commentsDone = true;
-        return null;
+      if (commentsDone || !cursor) return Promise.resolve();
+      var generation = pageGeneration, key = commentsKey();
+      return fetchPage(PAGE, cursor).then(function (p) {
+        if (generation !== pageGeneration || key !== commentsKey()) return;
+        var seen = new Set(comments.map(function (c) { return c.id; }));
+        var list = p.list.filter(function (c) { return !seen.has(c.id); });
+        comments = comments.concat(list);
+        cursor = p.cursor;
+        commentsDone = !cursor || p.list.length < PAGE;
+        markLastComment(list);
+        if (!list.length) return;
+        var who = list.map(function (c) { return c.uid; });
+        return Promise.all([loadAvatars(who), agg ? ratingsOf(who).then(function (rows) {
+          if (generation !== pageGeneration) return;
+          rows.forEach(function (r) { ratingBy[r.uid] = r; });
+        }) : Promise.resolve()]);
       });
     }
     /* Лайки читаются одним документом на аккаунт: likesByUser/{uid} = { ids: {id комментария: 1} }.
@@ -1243,13 +1246,13 @@
       }).then(function (a) { agg = a || null; }, function () { agg = null; }).then(function () {
         if (!agg) return [];
         var who = comments.map(function (c) { return c.uid; }); if (me) who.push(me);
-        return cached("ratings:" + nid + ":" + me, TTL.comments, fresh, function () { return ratingsOf(who); });
+        return cached("ratings:" + nid + ":" + me + ":" + sortMode + ":" + JSON.stringify(who), TTL.comments, fresh, function () { return ratingsOf(who); });
       }).then(function (arr) {
         ratings = arr || []; ratingBy = {};
         ratings.forEach(function (r) { ratingBy[r.uid] = r; });
       }, function () { ratings = []; ratingBy = {}; });
     }
-    function dropComments() { cdrop("comments:" + nid); cdrop("likes:" + nid); cdrop("ratings:" + nid); cdrop("ragg:" + nid); cdrop("hot:"); cdrop("user:ccount:"); cdrop("user:comments3:"); }
+    function dropComments() { cdrop("comments:" + nid); cdrop("likes:" + nid); cdrop("ratings:" + nid); cdrop("ragg:" + nid); cdrop("hot:"); cdrop("user:ccount:"); cdrop("user:comments4:"); }
     function likesLabel(n) {
       var m = n % 100, d = n % 10;
       return n + " " + (m > 10 && m < 20 ? "лайков" : d === 1 ? "лайк" : d > 1 && d < 5 ? "лайка" : "лайков");
@@ -1642,10 +1645,10 @@
       clear(list);
       if (!loaded) { sortBar.hidden = true; list.append(skeletonList(3, "comment")); return; }
       if (fail) {
-        sortBar.hidden = true;
+        drawSort(2);
         var needLogin = /permission|insufficient|denied/i.test(fail);
         list.append(errorState(
-          needLogin ? "Комментарии временно недоступны: опубликуйте актуальные правила базы." : "Не удалось загрузить комментарии. Проверьте соединение и попробуйте снова.",
+          fail === "index" ? "Индекс ещё не готов. Выберите другой порядок или повторите позже." : needLogin ? "Комментарии временно недоступны: опубликуйте актуальные правила базы." : "Не удалось загрузить комментарии. Проверьте соединение и попробуйте снова.",
           function () { loadComments(true).then(draw); }));
         if (!drawList.onlineBound) {
           drawList.onlineBound = true;
@@ -1719,11 +1722,12 @@
 
       /* Черновик комментария: текст хранится в браузере (не в базе) и переживает уход со страницы.
          Ключ привязан к номеру и к тому, ответ это или обычный комментарий. После отправки черновик стирается. */
-      var draftKey = "draft:" + nid + (replyTo ? ":re:" + replyTo.id : "");
+      var draftKey = "sg:draft:" + JSON.stringify([uid, nid, replyTo ? replyTo.id : null]);
       (function () {
         try {
           var st = store(); if (!st) return;
-          var saved = st.getItem(draftKey);
+          var saved = JSON.parse(st.getItem(draftKey) || "null");
+          saved = saved && Date.now() - saved.t < 7 * 86400e3 ? saved.text : "";
           if (saved && !ta.value) { ta.value = saved; toast("Черновик восстановлен — текст сохранился на этом устройстве."); }
         } catch (e) { }
       })();
@@ -1733,7 +1737,8 @@
         draftTimer = setTimeout(function () {
           try {
             var st = store(); if (!st) return;
-            if (ta.value.trim()) st.setItem(draftKey, ta.value); else st.removeItem(draftKey);
+            if (!fb.auth.currentUser || fb.auth.currentUser.uid !== uid) return;
+            if (ta.value.trim()) st.setItem(draftKey, JSON.stringify({ t: Date.now(), text: ta.value })); else st.removeItem(draftKey);
           } catch (e) { }
         }, 400);
       }
@@ -1875,7 +1880,7 @@
               if (n > LIM.comments) throw new Error("Лимит: " + LIM.comments + " комментариев в день. Следующий можно оставить завтра.");
               /* номер комментария за день входит в его ключ: так правила базы не дают обойти лимит */
               data.cref = fdoc("comments/" + dayStamp() + "_" + uid + "_" + n);
-              var cdata = { numberId: nid, uid: uid, authorName: myName(), text: text, createdAt: fb.f.serverTimestamp(), status: "visible" };
+              var cdata = { likeCount: 0, numberId: nid, uid: uid, authorName: myName(), text: text, createdAt: fb.f.serverTimestamp(), status: "visible" };
               if (replyTo) cdata.parentId = replyTo.id;
               if (photoList.length) cdata.photos = photoList;
               var pid = myPersonForComment();
@@ -2051,7 +2056,7 @@
     function loadPublic(fresh) {
       fresh = fresh === true;
       return Promise.all([
-        cached("pub:claim:" + pid, TTL.pub, fresh, function () { return fb.f.getDoc(fdoc("claims/" + pid)).then(function (s) { return s.exists() ? s.data() : null; }); })
+        fb.f.getDocFromServer(fdoc("claims/" + pid)).then(function (s) { return s.exists() ? s.data() : null; })
           .then(function (v) { claim = v; }, function () { claim = null; }),
         profileCached(pid, fresh).then(function (v) { profile = v; }, function () { profile = null; })
       ]).then(function () {
@@ -2106,7 +2111,7 @@
       var u = state.user;
       return submitClaim(pid, "").then(reloadPublic).then(draw, function (e) {
           note(box, e && e.code === "permission-denied"
-            ? "Страница ещё не передана сервису. Попросите администратора открыть «Кабинет» и нажать «Обновить список»."
+            ? "Не удалось подать заявку. Проверьте свои заявки или обратитесь к администратору."
             : errText(e), "err");
         });
     }
@@ -2215,37 +2220,35 @@
     RATE_DEFAULT.forEach(function (k) { if (typeof x[k[0]] === "number") o[k[0]] = x[k[0]]; });
     return o;
   }
-  /* Постраничная загрузка списков на странице человека: по 5, «Показать ещё» догружает следующие.
-     Порядок — новые сверху. Без составного индекса Firestore откатываемся на загрузку всех, как раньше. */
-  function userPageQuery(col, uid, extraWhere, orderField, limit, afterMs) {
-    var q = fb.f.query(fcol(col), fb.f.where("uid", "==", uid));
-    extraWhere.forEach(function (f) { q = fb.f.query(q, fb.f.where(f[0], f[1], f[2])); });
-    q = fb.f.query(q, fb.f.orderBy(orderField, "desc"));
-    q = fb.f.query(q, fb.f.limit(limit));
-    if (afterMs) q = fb.f.query(q, fb.f.startAfter(fb.f.Timestamp.fromMillis(afterMs)));
-    return q;
-  }
-  function fetchUserPage(col, uid, extraWhere, orderField, mapFn, limit, afterMs) {
-    return fb.f.getDocs(userPageQuery(col, uid, extraWhere, orderField, limit, afterMs)).then(function (s) {
-      var list = s.docs.map(mapFn);
-      var last = list.length ? (orderField === "createdAt" ? tsMs(list[list.length - 1].createdAt) : tsMs(list[list.length - 1].updatedAt)) : (afterMs || 0);
-      return { list: list, lastMs: last, all: false };
-    }, function (e) {
-      if (e && (e.code === "failed-precondition" || /index/i.test(String(e.message || "")))) {
-        var q0 = fb.f.query(fcol(col), fb.f.where("uid", "==", uid));
-        extraWhere.forEach(function (f) { q0 = fb.f.query(q0, fb.f.where(f[0], f[1], f[2])); });
-        return fb.f.getDocs(q0).then(function (s) { return { list: s.docs.map(mapFn), lastMs: 0, all: true }; });
+  // Сохраняем наносекунды и ID отдельно: округление времени теряет соседние документы.
+  function orderedPage(q, field, dir, top, cursor, limit, mapFn) {
+    var f = fb.f;
+    q = f.query(q, f.orderBy(field, dir), f.orderBy(f.documentId(), dir), f.limit(limit));
+    if (cursor) {
+      var time = new f.Timestamp(cursor.sec, cursor.ns);
+      q = f.query(q, top ? f.startAfter(cursor.likes, time, cursor.id) : f.startAfter(time, cursor.id));
+    }
+    return f.getDocs(q).then(function (s) {
+      var last = s.docs[s.docs.length - 1], next = null;
+      if (last) {
+        var t = last.get(field);
+        if (t) next = { sec: t.seconds, ns: t.nanoseconds, id: last.id, likes: last.get("likeCount") || 0 };
       }
-      throw e;
+      return { list: s.docs.map(mapFn), cursor: next, all: !next };
     });
   }
+  function fetchUserPage(col, uid, extraWhere, orderField, mapFn, limit, cursor) {
+    var f = fb.f, q = f.query(fcol(col), f.where("uid", "==", uid));
+    extraWhere.forEach(function (a) { q = f.query(q, f.where(a[0], a[1], a[2])); });
+    return orderedPage(q, orderField, "desc", false, cursor, limit, mapFn);
+  }
   function loadUserComments(uid, fresh) {
-    return cached("user:comments3:" + uid, TTL.userPage, fresh === true, function () {
+    return cached("user:comments4:" + uid, TTL.userPage, fresh === true, function () {
       return fetchUserPage("comments", uid, [["status", "==", "visible"]], "createdAt", mapComment, USER_PAGE, 0);
     });
   }
-  function loadUserCommentsMore(uid, afterMs) {
-    return fetchUserPage("comments", uid, [["status", "==", "visible"]], "createdAt", mapComment, USER_PAGE, afterMs);
+  function loadUserCommentsMore(uid, afterCursor) {
+    return fetchUserPage("comments", uid, [["status", "==", "visible"]], "createdAt", mapComment, USER_PAGE, afterCursor);
   }
   function loadUserRatings(uid, fresh) {
     return cached("user:ratings:" + uid, TTL.userPage, fresh === true, function () {
@@ -2253,12 +2256,12 @@
     });
   }
   function loadUserRatingsFirst(uid, fresh) {
-    return cached("user:ratingspage:" + uid, TTL.userPage, fresh === true, function () {
+    return cached("user:ratingspage4:" + uid, TTL.userPage, fresh === true, function () {
       return fetchUserPage("ratings", uid, [], "updatedAt", mapRating, USER_PAGE, 0);
     });
   }
-  function loadUserRatingsMore(uid, afterMs) {
-    return fetchUserPage("ratings", uid, [], "updatedAt", mapRating, USER_PAGE, afterMs);
+  function loadUserRatingsMore(uid, afterCursor) {
+    return fetchUserPage("ratings", uid, [], "updatedAt", mapRating, USER_PAGE, afterCursor);
   }
   function loadUserPlaylists(uid, fresh) {
     return cached("user:pl:" + uid, TTL.userPage, fresh === true, function () {
@@ -2307,12 +2310,12 @@
 
   /* «Показать ещё» создаётся общим moreBtn() выше: одинаковый вид, состояние загрузки и aria-label. */
   function panelComments(panel, uid, info, self) {
-    var all = [], rbn = {}, lastMs = 0, done = false, loadErr = "";
+    var all = [], rbn = {}, cursor = 0, done = false, loadErr = "";
     function loadMore() {
-      return loadUserCommentsMore(uid, lastMs).then(function (p) {
+      return loadUserCommentsMore(uid, cursor).then(function (p) {
         var list2 = p.list || [];
         loadErr = "";
-        if (list2.length) { all = all.concat(list2); lastMs = p.lastMs || 0; done = p.all || list2.length < USER_PAGE; }
+        if (list2.length) { all = all.concat(list2); cursor = p.cursor || 0; done = p.all || list2.length < USER_PAGE; }
         else done = true;
         draw();
       }, function (e) { loadErr = errText(e); draw(); });
@@ -2344,18 +2347,18 @@
       else if (!done) panel.append(moreBtn(loadMore, "Показать ещё комментарии"));
     }
     return Promise.all([loadUserComments(uid), loadUserRatings(uid).catch(function () { return []; })]).then(function (r) {
-      var p = r[0]; all = p.list || []; lastMs = p.lastMs || 0; done = p.all || all.length < USER_PAGE;
+      var p = r[0]; all = p.list || []; cursor = p.cursor || 0; done = p.all || all.length < USER_PAGE;
       (r[1] || []).forEach(function (x) { rbn[x.numberId] = x; });
       draw();
     });
   }
   function panelRatings(panel, uid, info, self) {
-    var all = [], lastMs = 0, done = false, loadErr = "";
+    var all = [], cursor = 0, done = false, loadErr = "";
     function loadMore() {
-      return loadUserRatingsMore(uid, lastMs).then(function (p) {
+      return loadUserRatingsMore(uid, cursor).then(function (p) {
         var list2 = p.list || [];
         loadErr = "";
-        if (list2.length) { all = all.concat(list2); lastMs = p.lastMs || 0; done = p.all || list2.length < USER_PAGE; }
+        if (list2.length) { all = all.concat(list2); cursor = p.cursor || 0; done = p.all || list2.length < USER_PAGE; }
         else done = true;
         draw();
       }, function (e) { loadErr = errText(e); draw(); });
@@ -2364,7 +2367,7 @@
       loadErr = "";
       clear(panel).append(loadingState("Загружаем оценки…"));
       return loadUserRatingsFirst(uid, true).then(function (p) {
-        all = p.list || []; lastMs = p.lastMs || 0; done = p.all || all.length < USER_PAGE;
+        all = p.list || []; cursor = p.cursor || 0; done = p.all || all.length < USER_PAGE;
         draw();
       }, function (e) { loadErr = errText(e); draw(); });
     }
@@ -2390,7 +2393,7 @@
       else if (!done) panel.append(moreBtn(loadMore, "Показать ещё оценки"));
     }
     loadUserRatingsFirst(uid).then(function (p) {
-      all = p.list || []; lastMs = p.lastMs || 0; done = p.all || all.length < USER_PAGE;
+      all = p.list || []; cursor = p.cursor || 0; done = p.all || all.length < USER_PAGE;
       draw();
     }, function (e) { loadErr = errText(e); draw(); });
   }
@@ -2768,8 +2771,8 @@
     function load(fresh) {
       if (!uid) { done = true; return Promise.resolve(); }
       return Promise.all([
-        cached("user:claims:" + uid, TTL.requests, fresh === true, function () {
-          return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid))).then(function (s) {
+        Promise.resolve().then(function () {
+          return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid), fb.f.where("status", "==", "approved"))).then(function (s) {
             var o = {}; s.forEach(function (d) { o[d.id] = d.data(); }); return o;
           });
         }).catch(function () { return {}; }),
@@ -2815,7 +2818,7 @@
         if (ambiguous && !pt) { note(card, "Впишите отчество: в каталоге есть человек с таким же именем и фамилией.", "err"); patr.focus(); return; }
         ev.target.disabled = true;
         submitClaim(p.id, pt).then(function () { toast("Заявка отправлена администратору."); return refresh(); },
-          function (e) { ev.target.disabled = false; note(card, e && e.code === "permission-denied" ? "Страница ещё не передана сервису. Попробуйте позже." : errText(e), "err"); });
+          function (e) { ev.target.disabled = false; note(card, e && e.code === "permission-denied" ? "Не удалось подать заявку. Обратитесь к администратору." : errText(e), "err"); });
       } }));
       if (taken && !mine && !appealed) row.append(el("button", { type: "button", class: "btn btn-ghost", text: "Подать апелляцию", onclick: function (ev) {
         if (!confirm("Страница уже заявлена другим аккаунтом. Отправить администратору апелляцию?")) return;
@@ -2834,7 +2837,7 @@
       var ms = matchPeople(info, state.user.displayName || "").filter(function (p) { return !dismissed(p.id); });
       if (!ms.length) return;
       Promise.all(ms.map(function (p) {
-        return fb.f.getDoc(fdoc("claims/" + p.id)).then(function (d) { return d.exists() ? d.data() : null; }, function () { return null; });
+        return fb.f.getDocFromServer(fdoc("claims/" + p.id)).then(function (d) { return d.exists() ? d.data() : null; }, function () { return null; });
       })).then(function (taken) {
         return Promise.all(ms.map(function (p) {
           return fb.f.getDoc(fdoc("appeals/" + p.id)).then(function (d) {
@@ -2866,7 +2869,7 @@
       if (!done || moved) { box.append(loadingState("Загружаем страницу…")); return; }
       if (loadErr) {
         box.append(errorState("Страница не загрузилась: " + loadErr, function () {
-          loadErr = ""; cdrop("user:comments3:" + uid); load(true).then(draw);
+          loadErr = ""; cdrop("user:comments4:" + uid); load(true).then(draw);
         }));
         return;
       }
@@ -3526,11 +3529,12 @@
     }
 
     function loadData() {
-      if (E.data) return Promise.resolve(E.data);
-      return fetch(ROOT + "admin.json", { cache: "no-store" }).then(function (r) {
-        if (!r.ok) throw new Error("admin.json " + r.status);
-        return r.json();
-      }).then(function (d) { E.data = d; return d; });
+      var uid = state.user.uid, editor = can("catalog");
+      return loadCatalogForm(editor).then(function (d) {
+        if (!state.user || uid !== state.user.uid || editor !== can("catalog")) throw new Error("Сменился аккаунт");
+        E.data = d;
+        return d;
+      });
     }
 
     function enter() {
@@ -3857,7 +3861,7 @@
       if (!String(n.performers || "").trim()) out.push("нет участников");
       if (!String(n.choreographers || "").trim()) out.push(OFFSTAGE ? "нет замыкающих" : "нет постановщиков");
       if (!OFFSTAGE && !String(n.start || "").trim() && !String(n.end || "").trim()) out.push("нет времени");
-      if (!String(n.cover || "").trim()) out.push("нет обложки");
+      if (!n.hasCover && !String(n.cover || "").trim()) out.push("нет обложки");
       if (!String(n.about || "").trim()) out.push("нет описания");
       if (!splitLinks(n.photos).length) out.push("нет фото");
       if (!String(n.video || "").trim()) out.push("нет видео");
@@ -4180,7 +4184,7 @@
         if (s && e && secOf(e) <= secOf(s)) return "Конец номера должен быть позже начала.";
         var s2 = c.fields.start2 || orig.start2, e2 = c.fields.end2 || orig.end2;
         if (s2 && e2 && secOf(e2) <= secOf(s2)) return "Конец второй записи должен быть позже начала.";
-        var curVideo = c.fields.video || orig.video, curCover = c.fields.cover || orig.cover;
+        var curVideo = c.fields.video || orig.video, curCover = c.fields.cover || orig.cover || U.num.hasCover;
         if (curVideo && !curCover) return "Видео показывается поверх обложки: сначала добавьте обложку.";
         if ((c.extra.related || []).some(function (r) { return r.id === nid; })) return "Нельзя связать номер с ним же.";
         if (collInp.value.trim().length > 200) return "Коллектив слишком длинный.";
@@ -4293,10 +4297,7 @@
     }
 
     function loadData() {
-      return fetch(ROOT + "admin.json", { cache: "no-store" }).then(function (r) {
-        if (!r.ok) throw new Error("admin.json: " + r.status);
-        return r.json();
-      }).then(function (d) { D.data = d; D.dataErr = false; }, function (e) { D.dataErr = true; console.error(e); });
+      return loadCatalogForm(false).then(function (d) { D.data = d; D.dataErr = false; }, function (e) { D.dataErr = true; console.error(e); });
     }
     function concerts() { return (D.data && D.data.concerts) || []; }
     function allNumbers() { return (D.data && D.data.numbers) || []; }
@@ -4317,7 +4318,7 @@
       if (!has(n, "performers")) out.push("нет участников");
       if (!has(n, "choreographers")) out.push(off ? "нет замыкающих" : "нет постановщиков");
       if (!off && !has(n, "start") && !has(n, "end")) out.push("нет времени");
-      if (!has(n, "cover")) out.push("нет обложки");
+      if (!n.hasCover) out.push("нет обложки");
       if (!has(n, "about")) out.push("нет описания");
       return out;
     }
@@ -4820,9 +4821,8 @@
       var n = D.cur;
       var card = el("article", { class: "add-picked" });
       var cover;
-      if (has(n, "cover")) {
-        var src = n.cover;
-        if (src.indexOf("http") !== 0) src = ROOT + "covers/" + src;
+      if (n.hasCover) {
+        var src = ROOT + "img/" + encodeURIComponent(n.id) + "/card.webp";
         cover = el("img", { class: "add-picked-img", src: src, alt: "" });
       } else {
         cover = el("button", { type: "button", class: "add-picked-img add-picked-img-empty", text: "нет обложки — добавить",
@@ -5007,7 +5007,7 @@
         extra[k] = v;
       });
       var rels = [];
-      var curCover = Object.prototype.hasOwnProperty.call(fields, "cover") ? fields.cover : (n.cover || "");
+      var curCover = Object.prototype.hasOwnProperty.call(fields, "cover") ? fields.cover : n.hasCover;
       var curVideo = Object.prototype.hasOwnProperty.call(fields, "video") ? fields.video : (n.video || "");
       Array.prototype.forEach.call(form.querySelectorAll(".add-rel-row"), function (row) {
         var id = row._relId ? row._relId() : "";
@@ -5260,10 +5260,10 @@
     }
 
     function loadData() {
-      return fetch(ROOT + "admin.json", { cache: "no-store" }).then(function (r) {
-        if (!r.ok) throw new Error("admin.json: " + r.status);
-        return r.json();
-      }).then(function (d) { A.data = d; A.dataErr = false; }, function (e) { A.dataErr = true; console.error(e); });
+      var uid = state.user.uid;
+      return loadCatalogForm(true).then(function (d) {
+        if (state.user && uid === state.user.uid && can("catalog")) { A.data = d; A.dataErr = false; }
+      }, function (e) { A.dataErr = true; console.error(e); });
     }
     function loadMeta() {
       A.metaErr = false;
@@ -5352,9 +5352,9 @@
       }, function (e) { A.claimsErr = true; console.error(e); });
     }
     /* Карта uid → подтверждённая страница для ссылок с фото. Сами заявки читает только админ,
-       поэтому фото-модератору с правом заявок достаточно одного getDocs(claims): правила пускают читать всем. */
+       для модератора фильтруем только подтверждённые страницы. */
     function loadClaimsMap() {
-      return fb.f.getDocs(fcol("claims")).then(function (sn) {
+      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("status", "==", "approved"))).then(function (sn) {
         var map = {};
         sn.forEach(function (d) { var x = d.data(); if (x.status === "approved" && x.uid) map[x.uid] = d.id; });
         A.claimByUid = map;
@@ -5392,7 +5392,7 @@
       return fb.f.getDocs(fb.f.query(fcol("users"), fb.f.limit(300))).then(function (sn) {
         sn.forEach(function (d) {
           var x = d.data() || {};
-          var st = x.avatarStatus || "approved";
+          var st = x.avatarStatus || "";
           if (!x.avatar && st === "approved") return;
           if (st !== "pending" && st !== "rejected" && !x.avatar) return;
           A.userPhotos.push({
@@ -5411,7 +5411,7 @@
     }
     function setProfilesAvatar(uid, val) {
       /* uid в профиле не хранится: страницу владельца находим по подтверждённой заявке profiles/{pid} */
-      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid))).then(function (sn) {
+      return fb.f.getDocs(fb.f.query(fcol("claims"), fb.f.where("uid", "==", uid), fb.f.where("status", "==", "approved"))).then(function (sn) {
         var pids = [];
         sn.forEach(function (d) { if ((d.data().status || "") === "approved") pids.push(d.id); });
         if (!pids.length) return;
@@ -5442,7 +5442,7 @@
           function (e) { toast(errText(e)); });
     }
     function removeUserAvatar(uid) {
-      return fb.f.updateDoc(fdoc("users/" + uid), { avatar: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() })
+      return fb.f.updateDoc(fdoc("users/" + uid), { avatar: "", avatarBig: "", avatarStatus: "", updatedAt: fb.f.serverTimestamp() })
         .then(function () { return setProfilesAvatar(uid, ""); })
         .then(function () { toast("Фото убрано."); return reload(); },
           function (e) { toast(errText(e)); });
@@ -5534,7 +5534,7 @@
           A.invites.push(v);
         });
         A.editors.sort(function (a, b) {
-          var da = (a.role || "admin") === "admin" ? 0 : 1, db = (b.role || "admin") === "admin" ? 0 : 1;
+          var da = a.role === "admin" ? 0 : 1, db = b.role === "admin" ? 0 : 1;
           if (da !== db) return da - db;
           return String(a.name || a.email || "").localeCompare(String(b.name || b.email || ""), "ru");
         });
@@ -5582,7 +5582,7 @@
 
       var list = el("div", { class: "adm-eds" });
       (A.editors || []).forEach(function (ed) {
-        var isEd = (ed.role || "admin") !== "admin";
+        var isEd = ed.role !== "admin";
         var row = el("div", { class: "adm-ed" },
           el("div", { class: "adm-ed-who" },
             el("b", { text: ed.name || ed.email || ed.uid }),
@@ -6224,9 +6224,9 @@
     function draw() {
       clear(box);
       /* вход пришёл после запуска страницы: разделы админки ещё не читались */
-      if (!state.user) { A.booted = ""; A.synced = false; }
+      if (!state.user) { A.data = null; A.cur = null; A.booted = ""; A.synced = false; }
       else if (state.ready && isStaff() && A.booted !== state.user.uid) {
-        A.booted = state.user.uid;
+        A.data = null; A.cur = null; A.booted = state.user.uid;
         A.synced = false;
         A.claimsPending = []; A.claimsApproved = []; A.claimsAppeals = [];
         reload();

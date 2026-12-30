@@ -6,17 +6,17 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
-    // Роли: admins/{uid} = {role: 'admin'|'editor', perms: [...]}. Нет поля role — значит старый администратор.
+    // Роли: admins/{uid} = {role: 'admin'|'editor', perms: [...]}. Без явной роли доступа нет.
     function staffDoc() { return /databases/$(database)/documents/admins/$(request.auth.uid); }
     function isStaff() { return signedIn() && exists(staffDoc()); }
-    function roleOf() { return isStaff() ? get(staffDoc()).data.get('role', 'admin') : ''; }
+    function roleOf() { return isStaff() ? get(staffDoc()).data.get('role', '') : ''; }
     function isAdmin() { return isStaff() && roleOf() == 'admin'; }
     function permsOf() { return isStaff() ? get(staffDoc()).data.get('perms', []) : []; }
     // Права редактора: catalog — правки каталога, submissions — заявки и фото,
     // reports — жалобы, build — сборка сайта. photos — старое отдельное право фото,
     // читаем его как заявки, чтобы уже выданные доступы не пропали.
     function can(perm) {
-      return isAdmin() || (isStaff() && (perm in permsOf()
+      return isAdmin() || (roleOf() == 'editor' && (perm in permsOf()
         || (perm == 'submissions' && 'photos' in permsOf())));
     }
     function myEmail() { return request.auth.token.get('email', '').lower(); }
@@ -80,12 +80,14 @@ service cloud.firestore {
         && exists(invitePath())
         && get(invitePath()).data.status == 'pending'
         // выдать себе можно только то, что выдал администратор в приглашении
-        && get(invitePath()).data.perms.toSet().difference(request.resource.data.perms.toSet()).size() == 0;
+        && get(invitePath()).data.role == 'editor'
+        && request.resource.data.perms.toSet() == get(invitePath()).data.perms.toSet()
+        && !existsAfter(invitePath());
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['perms', 'role', 'name', 'email'])
         && request.resource.data.perms is list && request.resource.data.perms.size() <= 8
         && request.resource.data.perms.toSet().difference(['catalog', 'submissions', 'reports', 'build', 'photos'].toSet()).size() == 0
-        && request.resource.data.get('role', 'admin') in ['admin', 'editor'];
+        && request.resource.data.get('role', '') in ['admin', 'editor'];
       allow delete: if isAdmin();
     }
 
@@ -207,7 +209,8 @@ service cloud.firestore {
 
     // Заявка «это моя страница». Всегда создаётся как ждущая, подтверждает администратор.
     match /claims/{pid} {
-      allow read: if true;
+      allow read: if isAdmin() || resource.data.status == 'approved'
+        || (signedIn() && request.auth.uid == resource.data.uid);
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['uid', 'name', 'status', 'createdAt'])
         && request.resource.data.uid == request.auth.uid
@@ -245,6 +248,12 @@ service cloud.firestore {
     }
 
     // Страница человека: описание, ссылка, фото. Правит подтверждённый владелец или администратор.
+    function publishedAvatar() {
+      let photo = request.resource.data.avatar;
+      return isAdmin() || photo == '' ||
+        (get(userPath()).data.get('avatarStatus', '') == 'approved'
+         && photo in [get(userPath()).data.get('avatar', ''), get(userPath()).data.get('avatarBig', '')]);
+    }
     match /profiles/{pid} {
       allow read: if true;
       allow create: if (owns(pid) || isAdmin())
@@ -254,6 +263,7 @@ service cloud.firestore {
         && (request.resource.data.link == ''
             || request.resource.data.link.matches('^https?://[^\\s]+$'))
         && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000
+        && publishedAvatar()
         && request.resource.data.updatedAt == request.time;
       allow update: if ((owns(pid) || isAdmin())
           && request.resource.data.keys().hasOnly(['bio', 'link', 'avatar', 'updatedAt'])
@@ -262,6 +272,7 @@ service cloud.firestore {
           && (request.resource.data.link == ''
               || request.resource.data.link.matches('^https?://[^\\s]+$'))
           && request.resource.data.avatar is string && request.resource.data.avatar.size() <= 150000
+          && (request.resource.data.avatar == resource.data.avatar || publishedAvatar())
           && request.resource.data.updatedAt == request.time)
         // проверяющий фото ставит странице человека снимок из аккаунта (или убирает его)
         || (can('submissions')
@@ -270,9 +281,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Фото пользователя: маленькая картинка (128 px) для комментариев. Видна всем, меняет только владелец.
+    // Снимок для редакторов записывает только сервис сборки.
+    match /editorData/{part} {
+      allow get: if can('catalog');
+    }
+
+    // Публичные поля отбирает export_public.py. Исходники фото остаются здесь.
     match /users/{uid} {
-      allow read: if true;
+      allow get: if signedIn() && (request.auth.uid == uid || can('submissions'));
+      allow list: if can('submissions');
       // Своё фото можно только отправить на проверку: новый снимок обязан прийти со статусом pending,
       // иначе владелец мог бы поставить approve сам, а старый одобренный статус остался бы на новом снимке.
       allow create: if signedIn() && request.auth.uid == uid
@@ -336,8 +353,10 @@ service cloud.firestore {
                 && linkOk(request.resource.data.links.get('web', ''))))
         // снимок не меняется — любые правки профиля проходят; меняется — только через pending;
         // пустой снимок означает удаление и требует пустого статуса
-        && (request.resource.data.get('avatar', '') == resource.data.get('avatar', '')
-            || request.resource.data.get('avatar', '') == ''
+        && (request.resource.data.get('avatar', '') == ''
+            || (request.resource.data.get('avatar', '') == resource.data.get('avatar', '')
+                && request.resource.data.get('avatarBig', '') == resource.data.get('avatarBig', '')
+                && request.resource.data.get('avatarStatus', '') == resource.data.get('avatarStatus', ''))
             || (request.resource.data.get('avatar', '') != ''
                 && request.resource.data.get('avatarStatus', '') == 'pending'
                 && request.resource.data.get('avatarBig', '') is string
@@ -399,7 +418,8 @@ service cloud.firestore {
         || can('reports')
         || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['numberId', 'uid', 'authorName', 'authorPersonId', 'text', 'createdAt', 'status', 'parentId', 'photos'])
+        && request.resource.data.keys().hasOnly(['numberId', 'uid', 'authorName', 'authorPersonId', 'text', 'createdAt', 'status', 'parentId', 'photos', 'likeCount'])
+        && request.resource.data.likeCount is int && request.resource.data.likeCount == 0
         && request.resource.data.uid == request.auth.uid
         && authorOk(request.resource.data.authorName)
         // не больше 10 комментариев в день: номер за день входит в ключ комментария

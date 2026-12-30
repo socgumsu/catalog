@@ -16,6 +16,7 @@
 import datetime as dt
 import difflib
 import hashlib
+import PIL
 import html
 import io
 import json
@@ -1415,19 +1416,61 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         sub = " · ".join(x for x in (n.get("collective") or "", n["direction"]["name"] if n.get("direction") else "") if x)
         return {"title": n["title"], "kicker": kicker, "sub": sub}
 
+    # Кэш за пределами site содержит только готовые публичные изображения.
+    cache = ROOT / ".image-cache"
+    cache.mkdir(exist_ok=True)
+    renderer = hashlib.sha256(Path(__file__).read_bytes() + PIL.__version__.encode())
+    for font in OG_FONTS:
+        if font.is_file():
+            renderer.update(font.read_bytes())
+    used = set()
+    hits = 0
+
+    def render_images(dest, inputs, files, draw):
+        nonlocal hits
+        key = renderer.copy()
+        key.update(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode())
+        entry = cache / key.hexdigest()
+        used.add(entry)
+        dest.mkdir(parents=True, exist_ok=True)
+        try:
+            expected = json.loads((entry / "hashes.json").read_text())
+            for name in files:
+                data = (entry / name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != expected[name]:
+                    raise ValueError("Повреждён кэш")
+                (dest / name).write_bytes(data)
+            hits += 1
+        except (OSError, KeyError, TypeError, ValueError):
+            draw()
+            entry.mkdir(exist_ok=True)
+            hashes = {}
+            for name in files:
+                data = (dest / name).read_bytes()
+                (entry / name).write_bytes(data)
+                hashes[name] = hashlib.sha256(data).hexdigest()
+            write(entry / "hashes.json", json.dumps(hashes))
+
     for n in numbers.values():
         src = find_cover(n, report)
+        dest = TMP / "img" / n["id"]
+        meta = cover_meta(n)
+        try:
+            def render_cover():
+                with Image.open(src) if src else placeholder(n["id"]) as im:
+                    process_cover(im, dest, meta)
+
+            source_hash = hashlib.sha256(src.read_bytes()).hexdigest() if src else None
+            render_images(dest, ["number", n["id"], meta, source_hash],
+                          ["card.webp", "cover.webp", "og.jpg"], render_cover)
+            with Image.open(dest / "cover.webp") as im:
+                size = im.size
+        except Exception as e:
+            report.error("Номера", n["row"], f"Не удалось обработать обложку: {e}")
+            continue
         if src:
-            try:
-                with Image.open(src) as im:
-                    im.load()
-                    size = process_cover(im, TMP / "img" / n["id"], cover_meta(n))
-                n["has_cover"] = True
-            except Exception as e:  # noqa: BLE001
-                report.error("Номера", n["row"], f"Не удалось открыть обложку «{src.name}»: {e}")
-                continue
+            n["has_cover"] = True
         else:
-            size = process_cover(placeholder(n["id"]), TMP / "img" / n["id"], cover_meta(n))
             n["has_cover"] = False
             if re.match(r"https?://", n["cover_name"] or "", re.I):
                 pass  # причина уже в предупреждении о скачивании
@@ -1501,6 +1544,8 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         n["stat_rating_avg"] = ("%.1f" % (n["stat_rating"] * 5 / 30)).replace(".", ",") if n["stat_rating"] else ""
         n["rating_5"] = round(n["stat_rating"] * 5 / 30, 1) if n["stat_rating"] else None
 
+    for rank_no, item in enumerate(sorted(all_numbers, key=lambda x: x["row"]), 1):
+        item["added_rank"] = rank_no
     _hero = next((x for x in all_numbers if x.get("has_cover")), all_numbers[0] if all_numbers else None)
     write(TMP / "index.html", env.get_template("index.html").render(
         root="", page_title=cfg["site_title"], numbers=all_numbers, concerts=concert_list, ctypes=ctypes, seasons=list(seasons),
@@ -1584,13 +1629,20 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             for r in item.get("roles") or []:
                 if r not in _roles:
                     _roles.append(r)
-        og_compose(og_person_base(), TMP / "img" / "people" / p["slug"], p["name"],
-                   "Номера СоцГума · страница человека", " · ".join(_roles[:3]), dim=0.0)
+        dest = TMP / "img" / "people" / p["slug"]
+        labels = [p["name"], "Номера СоцГума · страница человека", " · ".join(_roles[:3])]
+        render_images(dest, ["person", labels], ["og.jpg"],
+                      lambda: og_compose(og_person_base(), dest, *labels, dim=0.0))
         write(TMP / "p" / p["slug"] / "index.html", env.get_template("person.html").render(
             root="../../", p=p, page_title=f"{p['name']}: {cfg['site_title']}",
             canonical=f"{site_url}/p/{p['slug']}/" if site_url else "",
             og_image=f"{site_url}/img/people/{p['slug']}/og.jpg" if site_url else "",
             description=_desc, **ctx_common))
+
+    print(f"Изображения из кэша: {hits} из {len(numbers) + len(people)}")
+    for entry in cache.iterdir():
+        if entry not in used and entry.is_dir() and re.fullmatch("[0-9a-f]{64}", entry.name):
+            shutil.rmtree(entry)
 
     if firebase:
         write(TMP / "hot" / "index.html", env.get_template("hot.html").render(
@@ -1685,7 +1737,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
         "direction": n["direction"]["name"] if n["direction"] else None,
         "directions": [d["name"] for d in n["directions"]], "position": n["position"],
         "start": n["start"], "end": n["end"], "performers": n["performers"], "choreographers": n["choreographers"],
-        "old_url": n["old_url"], "url": f"n/{n['id']}/"} for n in all_numbers]
+        "url": f"n/{n['id']}/"} for n in all_numbers]
     people_feed = [{"id": p["slug"], "name": p["name"], "director": p["is_director"]}
                    for p in sorted(people.values(), key=lambda p: p["slug"])]
     for item, n in zip(feed, all_numbers):
@@ -1710,7 +1762,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
                 return str(int(v))
             return str(v).strip()
 
-        NUM_KEYS = ("title", "collective", "concert", "direction", "direction2", "performers",
+        NUM_KEYS = ("order", "title", "collective", "concert", "direction", "direction2", "performers",
                     "choreographers", "about", "cover", "start", "end", "old_url", "links", "track", "photos", "video", "start2", "end2")
         CON_KEYS = ("name", "date", "video", "video2", "about", "cover", "topic", "season", "year", "ctype", "playlist")
         # id связанных номеров («другое исполнение») — для формы дополнения на /add/
@@ -1725,7 +1777,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             nid = admin_raw["number_ids"].get(r["_row"])
             if not nid:
                 continue
-            rec = {"id": nid, "row": r["_row"]}
+            rec = {"id": nid}
             rec.update({k: av(r.get(k)) for k in NUM_KEYS})
             rec["url"] = f"../n/{nid}/"
             rec["related"] = rel_ids.get(nid, [])
@@ -1736,7 +1788,7 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             slug = admin_raw["concert_ids"].get(r["_row"])
             if not slug:
                 continue
-            rec = {"id": slug, "row": r["_row"]}
+            rec = {"id": slug}
             rec.update({k: av(r.get(k)) for k in CON_KEYS})
             admin_concerts.append(rec)
         admin_people = []
@@ -1744,18 +1796,36 @@ def build_site(concerts, directions, numbers, people, report, demo, source, admi
             pid = admin_raw["people_ids"].get(r["_row"])
             if not pid:
                 continue
-            rec = {"id": pid, "row": r["_row"], "name": av(r.get("name")), "about": av(r.get("about")),
+            rec = {"id": pid, "name": av(r.get("name")), "about": av(r.get("about")),
                    "link": safe_href(av(r.get("link")))}
             rec["url"] = f"../p/{pid}/"
             admin_people.append(rec)
-        admin_numbers.sort(key=lambda x: (norm(x["concert"]), x["row"]))
-        admin_concerts.sort(key=lambda x: x["row"])
+        admin_numbers.sort(key=lambda x: norm(x["concert"]))
         admin_people.sort(key=lambda x: norm(x["name"]))
-        write(TMP / "admin.json", json.dumps({
-            "generated": today, "sheet_id": os.environ.get("SHEET_ID", "").strip(), "repo": "socgumsu/catalog",
-            "numbers": admin_numbers, "concerts": admin_concerts, "people": admin_people,
-            "directions": [d["name"] for d in sorted(directions.values(), key=lambda d: norm(d["name"]))],
-        }, ensure_ascii=False, indent=1))
+        dirs = [d["name"] for d in sorted(directions.values(), key=lambda d: norm(d["name"]))]
+        # Редакторские значения никогда не попадают в загружаемый артефакт Pages.
+        write(ROOT / "_tmp" / "editor.json", json.dumps({
+            "numbers": admin_numbers, "concerts": admin_concerts,
+            "people": admin_people, "directions": dirs,
+        }, ensure_ascii=False, separators=(",", ":")))
+
+        # Для формы дополнений — только опубликованные номера, люди и материалы.
+        forms = {"directions": dirs, "people": [{"id": x["id"], "name": x["name"]} for x in people_feed],
+                 "numbers": [], "concerts": []}
+        for item in admin_numbers:
+            n = numbers[item["id"].casefold()]
+            record = {k: item[k] for k in ("id", "url", "title", "concert", "collective", "direction",
+                      "direction2", "performers", "choreographers", "about", "start", "end",
+                      "start2", "end2", "related", "rehearsal")}
+            record.update(hasCover=n["has_cover"], photos=", ".join(n["photos_list"]),
+                          video=safe_href(n["video"]) if n["video_obj"] else "")
+            forms["numbers"].append(record)
+        for item in admin_concerts:
+            record = {k: item[k] for k in ("id", "name", "season", "date", "topic", "ctype", "year")}
+            record.update(video=safe_href(item["video"]), video2=safe_href(item["video2"]))
+            forms["concerts"].append(record)
+        write(TMP / "avatars.json", "{}")  # export_public заменит после сборки
+        write(TMP / "forms.json", json.dumps(forms, ensure_ascii=False, separators=(",", ":")))
 
     # названия критериев оценки для страниц людей (где оценки разных номеров показываются списком)
     rate_feed = {n["id"]: {"off": 1 if n["offstage"] else 0, "k": [list(c) for c in n["rate_dir"]["criteria"]]}

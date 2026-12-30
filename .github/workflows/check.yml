@@ -1,0 +1,43 @@
+name: Проверить каталог без доступа к рабочей базе
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Проверить клиент, сборку и кэш
+        run: |
+          node --check assets/social.js
+          python build.py
+          python tests/build.py
+          find site/img -type f | sort | xargs sha256sum > "$RUNNER_TEMP/images.sha256"
+          python build.py
+          sha256sum --quiet -c "$RUNNER_TEMP/images.sha256"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Проверить права на синтетических данных
+        run: |
+          jar="$RUNNER_TEMP/firestore.jar"
+          curl -fsSL https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar -o "$jar"
+          echo "9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d  $jar" | sha256sum -c
+          java -jar "$jar" --host 127.0.0.1 --port 8791 --project_id demo-catalog --rules firebase/firestore.rules &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          for n in {1..30}; do curl -fs http://127.0.0.1:8791 >/dev/null && break; sleep 1; done
+          python tests/firestore.py
