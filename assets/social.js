@@ -1149,7 +1149,7 @@
 
     var pageGeneration = 0;
     function commentsKey() {
-      return "comments:" + nid + ":v5:" + sortMode + ":" +
+      return "comments:" + nid + ":v6:" + sortMode + ":" +
         (state.admin ? "admin:" : "public:") + (state.user ? state.user.uid : "");
     }
     function docToComment(d) { var x = d.data(); x.id = d.id; return x; }
@@ -1161,17 +1161,29 @@
       // orderBy исключает старые документы без likeCount. Сначала положительные
       // счётчики, затем хронологическая выборка нулевых и отсутствующих.
       // Не более двух запросов по limit за нажатие, даже если страница целиком из повторов.
-      function zeros(after, prefix) {
+      function byTime(after, size) {
+        return orderedPage(q, "createdAt", "asc", false, after, size, docToComment);
+      }
+      function zeros(after, prefix, first) {
         var room = limit - prefix.length;
-        return orderedPage(q, "createdAt", "asc", false, after, room, docToComment).then(function (page) {
+        return (first ? Promise.resolve(first) : byTime(after, room)).then(function (page) {
           var rest = page.list.filter(function (c) { return !(c.likeCount > 0); });
-          return {list: prefix.concat(rest), cursor: page.list.length === room && page.cursor ? {zeros:page.cursor} : null};
+          var next = page.list.length === (first ? limit : room) ? page.cursor : null;
+          if (rest.length > room) {
+            var last = rest[room - 1];
+            next = {sec:last.createdAt.seconds, ns:last.createdAt.nanoseconds, id:last.id};
+          }
+          return {list: prefix.concat(rest.slice(0,room)), cursor: next ? {zeros:next} : null};
         });
       }
       if (cursor && cursor.zeros) return zeros(cursor.zeros, []);
-      var ranked = f.query(q, f.where("likeCount", ">", 0), f.orderBy("likeCount", "desc"));
-      return orderedPage(ranked, "createdAt", "asc", true, cursor, limit, docToComment).then(function (page) {
-        return page.list.length === limit ? page : zeros(null, page.list);
+      // Если всё обсуждение помещается на одной неполной странице, достаточно одного чтения страницы.
+      return (cursor ? Promise.resolve(null) : byTime(null, limit)).then(function (first) {
+        if (first && first.list.length < limit) return {list:first.list.sort(cmpFor("top")), cursor:null};
+        var ranked = f.query(q, f.where("likeCount", ">", 0), f.orderBy("likeCount", "desc"));
+        return orderedPage(ranked, "createdAt", "asc", true, cursor, limit, docToComment).then(function (page) {
+          return page.list.length === limit ? page : zeros(null, page.list, first);
+        });
       });
     }
     function loadComments(fresh) {
@@ -1644,6 +1656,7 @@
           onclick: function () {
             sortMode = s[0];
             try { store() && store().setItem("sg:sort", sortMode); } catch (e) { }
+            if (loaded && commentsDone && !fail) { drawList(); return; }
             dropComments();
             loadComments(true).then(draw);
           } }));
