@@ -836,7 +836,26 @@ function initCatalog() {
     function hookPos() {
       if (!vk || typeof vk.on !== "function") return;
       var last = 0, ticked = false, playing = false, poll = 0;
+      // Длительность всего концерта не подходит для отдельного номера.
+      var stop = endSec;
+      function duration(d) {
+        if (stage.dataset.own && isFinite(+d) && +d > 0) stop = +d;
+      }
+      function getLength() {
+        if (stop || !stage.dataset.own || typeof vk.getDuration !== "function") return;
+        try {
+          var d = vk.getDuration(duration);
+          if (d && typeof d.then === "function") d.then(duration, function () {});
+          else duration(d);
+        } catch (e) {}
+      }
+      getLength();
       function rec(t, force) {
+        if (t !== null && stop > startSec) {
+          document.dispatchEvent(new CustomEvent("sg:playback", { detail: {
+            id: stage.dataset.nid, time: t, start: startSec, end: stop
+          } }));
+        }
         if (t === null || t < 5) return;
         var now = Date.now();
         if (!force && now - last < 4000) return;
@@ -857,7 +876,7 @@ function initCatalog() {
         // номер закончился: запись концерта длиннее, поэтому ловим конец таймкода
         if (endSec && t !== null && t >= endSec - 1) showEndCta();
       });
-      on("started", function () { playing = true; });
+      on("started", function () { getLength(); playing = true; });
       on("resumed", function () { playing = true; });
       on("paused", function () { playing = false; ask(); });
       on("ended", function () { playing = false; posDrop(); showEndCta(); });

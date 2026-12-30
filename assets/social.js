@@ -186,12 +186,12 @@
 
   /* Роли. Администратор может всё; редактор — только те права, что выдал администратор.
      Права живут в одном месте: панель редакторов на /admin/ и правила Firestore знают те же слова.
-     Фото — часть права «Заявки»; старое отдельное право photos читаем как заявки. */
+     Фото — часть права «Заявки»; старое право photos не расширяет доступ. */
   var PERMS = { catalog: "каталог", submissions: "заявки", reports: "жалобы", build: "сборка", photos: "фото" };
   function normPerms(list) {
     var out = [];
     (Array.isArray(list) ? list : []).forEach(function (p) {
-      if (p === "photos") p = "submissions";
+      if (p === "photos" || p === "build") return;
       if (PERMS[p] && out.indexOf(p) < 0) out.push(p);
     });
     return out;
@@ -1149,7 +1149,7 @@
 
     var pageGeneration = 0;
     function commentsKey() {
-      return "comments:" + nid + ":v4:" + sortMode + ":" +
+      return "comments:" + nid + ":v5:" + sortMode + ":" +
         (state.admin ? "admin:" : "public:") + (state.user ? state.user.uid : "");
     }
     function docToComment(d) { var x = d.data(); x.id = d.id; return x; }
@@ -1157,8 +1157,22 @@
       var f = fb.f, top = sortMode === "top", dir = sortMode === "new" ? "desc" : "asc";
       var q = f.query(fcol("comments"), f.where("numberId", "==", nid));
       if (!state.admin) q = f.query(q, f.where("status", "==", "visible"));
-      if (top) q = f.query(q, f.orderBy("likeCount", "desc"));
-      return orderedPage(q, "createdAt", dir, top, cursor, limit, docToComment);
+      if (!top) return orderedPage(q, "createdAt", dir, false, cursor, limit, docToComment);
+      // orderBy исключает старые документы без likeCount. Сначала положительные
+      // счётчики, затем хронологическая выборка нулевых и отсутствующих.
+      // Не более двух запросов по limit за нажатие, даже если страница целиком из повторов.
+      function zeros(after, prefix) {
+        var room = limit - prefix.length;
+        return orderedPage(q, "createdAt", "asc", false, after, room, docToComment).then(function (page) {
+          var rest = page.list.filter(function (c) { return !(c.likeCount > 0); });
+          return {list: prefix.concat(rest), cursor: page.list.length === room && page.cursor ? {zeros:page.cursor} : null};
+        });
+      }
+      if (cursor && cursor.zeros) return zeros(cursor.zeros, []);
+      var ranked = f.query(q, f.where("likeCount", ">", 0), f.orderBy("likeCount", "desc"));
+      return orderedPage(ranked, "createdAt", "asc", true, cursor, limit, docToComment).then(function (page) {
+        return page.list.length === limit ? page : zeros(null, page.list);
+      });
     }
     function loadComments(fresh) {
       var generation = ++pageGeneration, key = commentsKey();
@@ -1170,7 +1184,7 @@
         comments = p.list;
         markLastComment(comments);
         cursor = p.cursor;
-        commentsDone = !cursor || comments.length < PAGE;
+        commentsDone = !cursor || (sortMode !== "top" && comments.length < PAGE);
         loaded = true; fail = "";
         return Promise.all([loadAvatars(comments.map(function (c) { return c.uid; })), loadMyLikes(fresh), loadRatings(fresh)]);
       }).catch(function (e) {
@@ -1188,7 +1202,7 @@
         var list = p.list.filter(function (c) { return !seen.has(c.id); });
         comments = comments.concat(list);
         cursor = p.cursor;
-        commentsDone = !cursor || p.list.length < PAGE;
+        commentsDone = !cursor || (sortMode !== "top" && p.list.length < PAGE);
         markLastComment(list);
         if (!list.length) return;
         var who = list.map(function (c) { return c.uid; });
@@ -1666,7 +1680,7 @@
       firstTop = {};
       top.slice().sort(function (a, b) { return ms(a) - ms(b); }).forEach(function (c) { if (!firstTop[c.uid]) firstTop[c.uid] = c.id; });
       top.sort(cmpFor(sortMode));
-      drawSort(top.length);
+      drawSort(commentsDone ? top.length : Math.max(2, top.length));
       if (!top.length) {
         list.append(emptyState("Пока нет комментариев", "Напишите первым: что запомнилось в номере, что понравилось, кому спасибо.",
           el("button", { type: "button", class: "btn btn-s", text: state.user ? "Написать первым" : "Войти и написать", onclick: function () {
@@ -2304,6 +2318,7 @@
   function plNameError(v) {
     v = (v || "").trim();
     if (!v) return "Введите название плейлиста.";
+    if (norm(v) === "смотреть позже") return "Это название занято личным плейлистом.";
     var bad = findProfanity(v);
     return bad ? "Мат не проходит: слово «" + bad + "»." : "";
   }
@@ -2451,6 +2466,98 @@
       clear(panel).append(errorState(errText(e), function () { cdrop("user:reqs:" + uid); panelRequests(panel); }));
     });
   }
+  // Отдельный документ владельца. Публичные плейлисты и их экспорт не используются.
+  function laterRef(uid) { return fdoc("watchLater/" + uid); }
+  function mine(uid) { return state.user && state.user.uid === uid; }
+  function laterIds(data) {
+    return (data.numberIds || []).filter(function (id) { return typeof id === "string" && id.length > 0; });
+  }
+  function laterControl(host, nid) {
+    var uid = state.user.uid, pref = !nid;
+    var cb = el("input", { type: "checkbox", disabled: true });
+    var label = el("span", { text: pref ? "Автоматически убирать из «Смотреть позже» после просмотра 80% номера" : "Смотреть позже · только я" });
+    host.append(el("label", { class: pref ? "set-check" : "pl-row" }, cb, label));
+    fb.f.getDoc(laterRef(uid)).then(function (snap) {
+      if (!mine(uid)) return;
+      var data = snap.data() || {};
+      cb.checked = pref ? data.autoRemove === true : laterIds(data).includes(nid);
+      cb.disabled = false;
+    }, function () { label.textContent += " — не удалось загрузить"; });
+    cb.addEventListener("change", function () {
+      if (!mine(uid)) return;
+      cb.disabled = true;
+      var change = pref ? {autoRemove: cb.checked} : {numberIds: cb.checked ? fb.f.arrayUnion(nid) : fb.f.arrayRemove(nid)};
+      fb.f.setDoc(laterRef(uid), change, {merge: true}).catch(function (e) {
+        cb.checked = !cb.checked; toast(errText(e));
+      }).finally(function () { cb.disabled = false; });
+    });
+    return cb;
+  }
+  function laterPanel(panel, uid, info) {
+    var box = el("details", {class: "pl"});
+    var summary = el("summary", {text: "Смотреть позже · только я"});
+    var items = el("ol", {class: "pl-items"});
+    box.append(summary, items); panel.append(box);
+    box.addEventListener("toggle", function () {
+      if (!box.open || !mine(uid)) return;
+      clear(items).append(loadingState("Загружаем…"));
+      fb.f.getDoc(laterRef(uid)).then(function (snap) {
+        if (!mine(uid) || !box.isConnected) return;
+        clear(items);
+        function empty() { if (!items.children.length) items.append(el("li", {text:"Добавляйте номера через «В плейлист»."})); }
+        laterIds(snap.data() || {}).forEach(function (id) {
+          var remove = el("button", {type:"button", class:"linkbtn", text:"Убрать", onclick:function () {
+            if (!mine(uid)) return;
+            remove.disabled = true;
+            fb.f.updateDoc(laterRef(uid), {numberIds:fb.f.arrayRemove(id)}).then(function () {
+              row.remove(); empty();
+            }, function (e) { remove.disabled = false; toast(errText(e)); });
+          }});
+          var row = el("li", {class:"pl-item"}, numThumb(id), numLink(info,id,"pl-link"), remove);
+          items.append(row);
+        });
+        empty();
+      }, function () { clear(items).append(el("li", {text:"Не удалось загрузить список. Откройте его ещё раз."})); });
+    });
+  }
+
+  // Учитываем только воспроизведённые отрезки одного визита, без перемоток и повторов.
+  function laterProgress(nid, done) {
+    var owner, last, ranges, sent;
+    function reset() { owner = state.user && state.user.uid; last = null; ranges = []; sent = false; }
+    reset();
+    views.push(function () { if (owner !== (state.user && state.user.uid)) reset(); });
+    document.addEventListener("sg:playback", function (ev) {
+      var p = ev.detail;
+      if (!owner || !mine(owner) || sent || p.id !== nid || !(p.end > p.start)) return;
+      var prev = last;
+      last = {t:p.time, at:performance.now()};
+      if (!prev || p.time <= prev.t || p.time-prev.t > Math.min(12, (last.at-prev.at)/1000*2.1+0.6)) return;
+      var a = Math.max(prev.t,p.start), b = Math.min(p.time,p.end);
+      if (a >= b) return;
+      var merged = [], total = 0;
+      ranges.push([a,b]);
+      ranges.sort(function (x,y) {return x[0]-y[0];}).forEach(function (r) {
+        var tail = merged[merged.length-1];
+        if (tail && r[0] <= tail[1]) tail[1] = Math.max(tail[1], r[1]);
+        else merged.push(r);
+      });
+      ranges = merged;
+      ranges.forEach(function (r) { total += r[1]-r[0]; });
+      if (total < (p.end-p.start)*0.8) return;
+      sent = true;
+      var uid = owner, ref = laterRef(uid);
+      fb.f.runTransaction(fb.db, function (tx) {
+        return tx.get(ref).then(function (snap) {
+          var data = snap.data() || {};
+          if (!mine(uid) || data.autoRemove !== true || !laterIds(data).includes(nid)) return false;
+          tx.update(ref, {numberIds:fb.f.arrayRemove(nid)});
+          return true;
+        });
+      }).then(function (removed) { if (removed && mine(uid)) done(); }, function () { /* При сбое оставляем номер в списке. */ });
+    });
+  }
+
   function panelPlaylists(panel, uid, self, info) {
     var menuOpen = {}, editMode = {}, orderMode = {}, openState = {}, curList = [], loadErr = "";   // состояния по id переживают перерисовку   // состояния по id переживают перерисовку
     function closeMenus() {
@@ -2480,6 +2587,7 @@
       curList = list || [];
       clear(panel);
       list = curList.slice().sort(function (a, b) { return tsMs(b.createdAt) - tsMs(a.createdAt); });
+      if (self && mine(uid)) laterPanel(panel, uid, info);
       if (loadErr) { panel.append(errorState("Плейлисты не загрузились: " + loadErr, reload)); return; }
       if (self) {
         var inp = el("input", { class: "c-input", type: "text", maxlength: "80", placeholder: "Название нового плейлиста", "aria-label": "Название плейлиста" });
@@ -2496,7 +2604,7 @@
       }
       if (!list.length) {
         panel.append(self
-          ? emptyState("Плейлистов пока нет", "Создайте первый, а номера добавляйте кнопкой «В плейлист» на странице номера.", null, "≡")
+          ? emptyState("Публичных плейлистов пока нет", "Создайте первый, а номера добавляйте кнопкой «В плейлист» на странице номера.", null, "≡")
           : emptyState("Плейлистов пока нет", "Когда человек соберёт плейлисты, они появятся здесь.", el("a", { class: "btn btn-s", href: ROOT || "./", text: "Выбрать номер" }), "≡"));
         return;
       }
@@ -2625,6 +2733,7 @@
     var host = document.getElementById("pl-add");
     if (!host) return;
     var nid = host.dataset.number, open = false, lists = null, busy = false;
+    laterProgress(nid, function () { toast("Номер убран из «Смотреть позже»."); if (open) draw(); });
     function setOpen(v) { open = v; draw(); }
     /* Клик, которым попап только что открыли, не должен сразу его закрыть:
        кнопка пересоздаётся в draw(), и к моменту всплытия до document её уже нет в host. */
@@ -2643,7 +2752,7 @@
         if (!state.user) { toast("Войдите, чтобы собирать плейлисты."); return; }
         e.stopPropagation();
         open = !open;
-        if (open && !lists) { loadUserPlaylists(state.user.uid, true).then(function (l) { lists = l; draw(); }, function (e) { open = false; toast(errText(e)); draw(); }); }
+        if (open && !lists) { loadUserPlaylists(state.user.uid, true).then(function (l) { lists = l; draw(); }, function (e) { lists = []; toast(errText(e)); draw(); }); }
         draw();
       } });
       host.append(btn);
@@ -2651,6 +2760,7 @@
       var box = el("div", { class: "pl-pop pop-panel", id: "pl-pop", role: "dialog", "aria-label": "В плейлист" },
         el("div", { class: "pop-head" }, el("strong", { text: "В плейлист" }),
           el("button", { type: "button", class: "pop-close", "aria-label": "Закрыть", text: "×", onclick: function () { setOpen(false); } })));
+      laterControl(box, nid);
       if (!lists) { box.append(loadingState("Загружаем плейлисты…")); host.append(box); document.addEventListener("click", onDocClick); document.addEventListener("keydown", onKey); return; }
       lists.forEach(function (p) {
         var has = (p.numberIds || []).indexOf(nid) !== -1;
@@ -3216,6 +3326,7 @@
         toast(inp.checked ? "Переключение между номерами включено." : "Переключение между номерами выключено.");
       });
       c.append(el("label", { class: "set-check", for: "set-num-nav" }, inp, el("span", { text: "Переключаться между номерами в концерте" })));
+      laterControl(c);
       return c;
     }
     function reloadAll() { usage = null; return Promise.all([loadUsage(), loadProf()]).then(draw); }
@@ -3729,7 +3840,7 @@
     }
 
     function publish(btn) {
-      if (!can("build")) { note("Запускать сборку может администратор или редактор с правом «Сборка».", "err"); return; }
+      if (!can("build")) { note("Запускать сборку может только администратор.", "err"); return; }
       if (E.publishing) return;
       E.publishing = true;
       btn.disabled = true;
@@ -5495,7 +5606,7 @@
       { k: "catalog", t: "Каталог", h: "правит номера, концерты и людей; правки уходят в Google Таблицу" },
       { k: "submissions", t: "Заявки и фото", h: "принимает и отклоняет заявки с сайта, проверяет фото пользователей" },
       { k: "reports", t: "Жалобы", h: "разбирает жалобы и скрывает комментарии" },
-      { k: "build", t: "Сборка", h: "запускает сборку сайта; ключ GitHub задаёт администратор" }
+
     ];
     function permText(p) {
       if (p === "photos") return "Заявки и фото";
@@ -6183,7 +6294,7 @@
     }
 
     /* Сборка — отдельное право: каталог можно править, не публикуя. Ключ GitHub лежит в meta/sync,
-       читают его администратор и редактор с правом «Сборка», но поле ввода показываем только администратору. */
+       читают его только администратор, но поле ввода показываем только администратору. */
     function renderBuild() {
       var f = foldSection("build", "Сборка сайта", { open: false });
       var pat = (A.meta && A.meta.ghPat) || "";
@@ -6192,7 +6303,7 @@
       if (state.admin) {
         var inp = el("input", { class: "adm-in adm-secret", type: "text", name: "gh-token", placeholder: pat ? "токен сохранён — вставьте новый, чтобы заменить" : "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-1p-ignore": "1", "data-lpignore": "true" });
         f.body.append(
-          el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, нужен токен GitHub (право Actions: write). Он хранится в базе и доступен администраторам и редакторам с правом «Сборка»; на странице поле пустое — сохранённый токен не показывается." }),
+          el("p", { class: "adm-hint-text", text: "Чтобы правка была на сайте через минуту, нужен токен GitHub (право Actions: write). Он хранится в базе и доступен только администраторам; на странице поле пустое — сохранённый токен не показывается." }),
           el("div", { class: "adm-row" }, inp,
             el("button", { type: "button", class: "btn adm-save", text: "Сохранить токен", onclick: function () {
               var v = inp.value.trim();

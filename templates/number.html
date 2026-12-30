@@ -16,7 +16,7 @@
 
       <div class="stage" id="stage"
         {% if can_play %}data-oid="{{ pv.oid }}" data-vid="{{ pv.id }}" data-hash="{{ pv.hash }}" data-host="{{ pv.host }}"
-        data-start="{{ 0 if own_video else (n.start if n.start is not none else 0) }}"{% if not own_video and n.end is not none %} data-end="{{ n.end }}"{% endif %} data-nid="{{ n.id }}" data-title="{{ n.title }}"{% endif %}>
+        data-start="{{ 0 if own_video else (n.start if n.start is not none else 0) }}"{% if not own_video and n.end is not none %} data-end="{{ n.end }}"{% endif %}{% if own_video %} data-own="1"{% endif %} data-nid="{{ n.id }}" data-title="{{ n.title }}"{% endif %}>
         <img class="stage-blur" src="{{ root }}img/{{ n.id }}/cover.webp" alt="" aria-hidden="true">
         <img class="stage-poster" fetchpriority="high" decoding="async" src="{{ root }}img/{{ n.id }}/cover.webp" width="{{ n.cover_size[0] }}" height="{{ n.cover_size[1] }}"
              alt="{% if n.has_cover %}Обложка номера «{{ n.title }}»{% endif %}">

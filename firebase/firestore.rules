@@ -13,11 +13,9 @@ service cloud.firestore {
     function isAdmin() { return isStaff() && roleOf() == 'admin'; }
     function permsOf() { return isStaff() ? get(staffDoc()).data.get('perms', []) : []; }
     // Права редактора: catalog — правки каталога, submissions — заявки и фото,
-    // reports — жалобы, build — сборка сайта. photos — старое отдельное право фото,
-    // читаем его как заявки, чтобы уже выданные доступы не пропали.
+    // Старое право photos не даёт доступ ко всем заявкам.
     function can(perm) {
-      return isAdmin() || (roleOf() == 'editor' && (perm in permsOf()
-        || (perm == 'submissions' && 'photos' in permsOf())));
+      return isAdmin() || (roleOf() == 'editor' && perm in permsOf());
     }
     function myEmail() { return request.auth.token.get('email', '').lower(); }
     // Почта подтверждена. Без этого нельзя принять приглашение: иначе любой, кто знает
@@ -119,8 +117,8 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /meta/{doc} {
-      // Ключ сборки читают только администратор и редактор с правом build.
-      allow read: if isAdmin() || (doc == 'sync' && can('build'));
+      // Не выдаём ключ GitHub редакторам.
+      allow read: if isAdmin();
       allow write: if isAdmin();
     }
 
@@ -560,6 +558,16 @@ service cloud.firestore {
 
     // Плейлисты: список номеров с названием. Читают все, создаёт и меняет только владелец (до 200 номеров в списке).
     // Добавление номеров — не больше 50 в день: счётчик дня растёт на число добавленных в том же пакете.
+    match /watchLater/{uid} {
+      allow get, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['numberIds', 'autoRemove'])
+        && request.resource.data.get('autoRemove', false) is bool
+        && request.resource.data.get('numberIds', []) is list
+        && request.resource.data.get('numberIds', []).size() <= 200
+        && request.resource.data.get('numberIds', []).toSet().size() == request.resource.data.get('numberIds', []).size();
+    }
+
     match /playlists/{pid} {
       allow read: if true;
       allow create: if signedIn()

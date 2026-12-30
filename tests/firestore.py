@@ -30,6 +30,8 @@ def request(path, user="", data=None, expected=200, verified=True):
         status, details = exc.code, exc.read()
     assert status == expected, (path, user, status, expected, details[:400])
     print(status, user or "guest", path)
+    if status == 200:
+        return json.loads(details)
 
 
 def field(x):
@@ -92,4 +94,29 @@ for user in ["alice", "bob"]:
            expected=200 if user == "alice" else 403)
 commit("alice", write("profiles/q", dict(avatar="big", bio="", link=""), "updatedAt"), expected=403)
 commit("alice", write("profiles/q", dict(avatar="", bio="", link=""), "updatedAt"))
+commit("seed", write("admins/photo", dict(role="editor", perms=["photos"])),
+       write("admins/build", dict(role="editor", perms=["build"])), write("meta/sync", dict(sample="test")))
+request("/submissions/s", "photo", expected=403)
+request("/meta/sync", "build", expected=403)
+commit("alice", write("watchLater/alice", dict(numberIds=["n"])))
+request("/watchLater/alice", "alice")
+for user in ["", "bob", "admin", "mod"]:
+    request("/watchLater/alice", user, expected=403)
+    commit(user, write("watchLater/alice", dict(numberIds=[])), expected=403)
+request("/watchLater", "alice", expected=403)
+for bad in [dict(numberIds=["n","n"]), dict(numberIds=list(range(201))), dict(autoRemove="yes"), dict(extra="x")]:
+    commit("alice", write("watchLater/alice", bad), expected=403)
+# Первый лайк для старого комментария без счётчика, затем снятие лайка.
+day = time.gmtime(time.time() + 4*3600)
+usage = f"usage/bob_d{day.tm_year}-{day.tm_mon}-{day.tm_mday}"
+commit("seed", write("comments/old", dict(uid="alice", numberId="n", status="visible")),
+       write("users/bob", dict(nick="Bob")))
+def change(delta):
+    return {"transform": {"document": ROOT + "/comments/old", "fieldTransforms": [
+        {"fieldPath":"likeCount", "increment":field(delta)}]}}
+commit("bob", write("likes/old_bob", dict(uid="bob", userName="Bob", commentId="old", numberId="n"), "createdAt"),
+       change(1), write(usage, dict(uid="bob", likes=1), "updatedAt"))
+assert request("/comments/old", "bob")["fields"]["likeCount"] == field(1)
+commit("bob", {"delete": ROOT + "/likes/old_bob"}, change(-1))
+assert request("/comments/old", "bob")["fields"]["likeCount"] == field(0)
 print("OK")
