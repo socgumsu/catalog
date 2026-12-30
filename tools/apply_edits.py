@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
@@ -206,8 +207,7 @@ def service_account():
     try:
         return json.loads(raw)
     except ValueError:
-        log("::error::GOOGLE_SA_JSON не похож на JSON — проверьте секрет репозитория.")
-        return None
+        raise ValueError("Некорректный формат сервисного аккаунта") from None
 
 
 def b64u(b):
@@ -667,7 +667,7 @@ def main():
         log("::error::Не задан SHEET_ID — не знаю, какую таблицу править.")
         return 1
     project = sa.get("project_id", "")
-    log(f"Сервисный аккаунт: {sa.get('client_email')}, проект {project}, таблица {sheet_id}")
+    log("Подключаю сервисный аккаунт")
     token = access_token(sa)
     cache = {}
 
@@ -716,12 +716,12 @@ def main():
             mark(project, token, "submissions", doc_id, "applied")
 
     log(f"Готово: правок применено {done}, с ошибкой {failed}; заявок перенесено {sub_done}, с ошибкой {sub_failed}.")
-    return 0
+    return int(bool(failed or sub_failed))
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # noqa: BLE001
-        log(f"::error::Правки с сайта не применились: {type(exc).__name__}: {exc}")
-        sys.exit(0)  # сборку сайта из таблицы это не должно останавливать
+    except Exception as exc:
+        print(f"::error::Ошибка обязательного шага {Path(__file__).name}: {type(exc).__name__}")
+        sys.exit(1)

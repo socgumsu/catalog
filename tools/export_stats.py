@@ -104,6 +104,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # сборку сайта не валим
-        print("::error::Статистика не собралась:", exc)
-        sys.exit(0)
+    except Exception as exc:
+        print(f"::error::Ошибка обязательного шага {Path(__file__).name}: {type(exc).__name__}")
+        sys.exit(1)
