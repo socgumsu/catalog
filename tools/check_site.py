@@ -1,4 +1,6 @@
 """Проверка артефакта Pages до публикации. Не выводит содержимое данных."""
+import hashlib
+import re
 import json
 import os
 import sys
@@ -46,6 +48,12 @@ def check_site(site, published=False):
     if published or (site / "avatars.json").exists():
         users = json.loads((site / "avatars.json").read_bytes())
         check(all(set(item) == {"a", "n", "m", "l"} for item in users.values()), "avatars")
+        expected = {item["a"] for item in users.values() if item["a"]}
+        actual = {p.name for p in (site / "avatars").glob("*")}
+        check(expected == actual, "avatar files")
+        for key in expected:
+            check(re.fullmatch(r"[a-f0-9]{64}\.(jpg|png|webp)", key), "avatar path")
+            check(hashlib.sha256((site / "avatars" / key).read_bytes()).hexdigest() == key[:64], "avatar hash")
     if published:
         check(b'demo-note' not in (site / "index.html").read_bytes(), "demo")
     print("Артефакт Pages проверен")

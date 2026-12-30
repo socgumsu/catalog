@@ -568,28 +568,45 @@ service cloud.firestore {
         && request.resource.data.get('numberIds', []).toSet().size() == request.resource.data.get('numberIds', []).size();
     }
 
+    // Перенос между коллекциями не расходует лимит добавлений.
+    // Бывшая копия с тем же id обязательно удаляется в той же транзакции.
+    function movedPlaylist(source, data) {
+      return exists(source) && !existsAfter(source)
+        && get(source).data.uid == request.auth.uid
+        && data.diff(get(source).data).affectedKeys().hasOnly(['updatedAt']);
+    }
+    function validPlaylist(data) {
+      return signedIn() && data.uid == request.auth.uid
+        && data.keys().hasOnly(['uid','ownerName','name','numberIds','createdAt','updatedAt'])
+        && data.ownerName is string && data.ownerName.size() <= 100
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.numberIds is list && data.numberIds.size() <= 200
+        && data.updatedAt == request.time;
+    }
+    function createPlaylist(source) {
+      let d = request.resource.data;
+      return validPlaylist(d)
+        && ((d.createdAt == request.time && (d.numberIds.size() == 0
+            || getAfter(dayPath()).data.get('plAdds', 0) == prevCount(dayPath(), 'plAdds') + d.numberIds.size()))
+            || movedPlaylist(source, d));
+    }
+    function updatePlaylist() {
+      let d = request.resource.data;
+      return validPlaylist(d) && resource.data.uid == request.auth.uid
+        && d.createdAt == resource.data.createdAt
+        && (d.numberIds.size() <= resource.data.numberIds.size()
+            || getAfter(dayPath()).data.get('plAdds', 0) == prevCount(dayPath(), 'plAdds') + d.numberIds.size() - resource.data.numberIds.size());
+    }
     match /playlists/{pid} {
       allow read: if true;
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['uid', 'ownerName', 'name', 'numberIds', 'createdAt', 'updatedAt'])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.ownerName is string && request.resource.data.ownerName.size() <= 100
-        && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 80
-        && request.resource.data.numberIds is list && request.resource.data.numberIds.size() <= 200
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time
-        && (request.resource.data.numberIds.size() == 0
-            || getAfter(dayPath()).data.get('plAdds', 0) == prevCount(dayPath(), 'plAdds') + request.resource.data.numberIds.size());
-      allow update: if signedIn() && resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid', 'ownerName', 'name', 'numberIds', 'createdAt', 'updatedAt'])
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 80
-        && request.resource.data.numberIds is list && request.resource.data.numberIds.size() <= 200
-        && request.resource.data.updatedAt == request.time
-        && (request.resource.data.numberIds.size() <= resource.data.numberIds.size()
-            || getAfter(dayPath()).data.get('plAdds', 0) == prevCount(dayPath(), 'plAdds') + request.resource.data.numberIds.size() - resource.data.numberIds.size());
+      allow create: if createPlaylist(/databases/$(database)/documents/privatePlaylists/$(pid));
+      allow update: if updatePlaylist();
       allow delete: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+    match /privatePlaylists/{pid} {
+      allow read, delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if createPlaylist(/databases/$(database)/documents/playlists/$(pid));
+      allow update: if updatePlaylist();
     }
 
     // Лайки комментариям. Один лайк на человека (ключ «комментарий_аккаунт»). Список лайкнувших публичный.
