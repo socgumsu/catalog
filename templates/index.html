@@ -3,7 +3,7 @@
 {% block body_class %}page-index{% endblock %}
 {% block main %}
 <section class="hero3">
-  {% if hero_cover %}<img class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">
+  {% if hero_cover %}<img loading="lazy" class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">
 <script>
 (function () {
   try {
@@ -33,44 +33,40 @@
   </div>
 </section>
 
-<div class="onboard" id="onboard" hidden>
-  <p class="onboard-line">Ищите номер по названию, коллективу, участнику, постановщику или замыкающему. Войдите через Google, чтобы оценивать, комментировать и собирать плейлисты. <a href="{{ root or './' }}faq/">Как это работает</a></p>
-  <button type="button" class="onboard-x" id="onboard-x">Понятно</button>
-</div>
-
-{% if firebase %}
-<details class="hot-strip" id="hot-strip">
-  <summary><span id="hot-h">Самое обсуждаемое</span></summary>
-  <div class="hot-body" id="hot-body">
-    <ul class="hot-row" id="hot-row"></ul>
-    <p class="hot-more"><a class="linkbtn" href="hot/">Смотреть все</a></p>
+<div class="filter-row catalog-search">
+    <div class="search-wrap">
+      <input type="search" id="q" class="search" enterkeyhint="search" placeholder="Поиск по номерам, концертам и людям" autocomplete="off" aria-label="Поиск по номерам, концертам и людям" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
+      <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+      <div id="sugg" class="sugg" role="listbox" aria-label="Подсказки" hidden></div>
+    </div>
+    <button class="btn filter-toggle" type="button" aria-label="Фильтры" aria-haspopup="dialog" aria-controls="filter-group" id="open-filters">
+      <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+      <span>Фильтры</span><b id="filter-n" hidden></b>
+    </button>
+    {% set pj = [] %}{% for p in people %}{% set proles = [] %}{% for e in p.numbers %}{% for role in e.roles %}{% if role not in proles %}{% set _ = proles.append(role) %}{% endif %}{% endfor %}{% endfor %}{% set _ = pj.append({"n": p.name, "s": p.slug, "r": proles, "ids": p.numbers|map(attribute="number.id")|list, "c": p.numbers|length}) %}{% endfor %}
+    <script type="application/json" id="people-json">{{ pj|tojson }}</script>
+    {% set cj = [] %}{% for c in concerts %}{% set cimg = c.cover_url or (root + "img/" + c.numbers[0].id + "/card.webp" if c.numbers else "") %}{% set _ = cj.append({"n": c.name, "s": c.slug, "t": c.topic or "", "y": c.season or "", "type": c.ctype, "c": c.numbers|length, "i": cimg}) %}{% endfor %}
+    <script type="application/json" id="concerts-json">{{ cj|tojson }}</script>
   </div>
-</details>
-{% set hj = {} %}{% for n in numbers %}{% set _ = hj.update({n.id: [n.title, n.collective, n.concert.name]}) %}{% endfor %}
-<script type="application/json" id="hot-json">{{ hj|tojson }}</script>
-{% endif %}
-
 <section class="filters" aria-label="Поиск и фильтры">
+  {% macro scopes() %}
   <div class="search-scope" role="group" aria-label="Что ищем">
-    <span class="scope-l">Ищем:</span>
     <button type="button" class="chip scope-chip" data-scope="all" aria-pressed="true">Всё</button>
     <button type="button" class="chip scope-chip" data-scope="people" aria-pressed="false">Люди</button>
     <button type="button" class="chip scope-chip" data-scope="numbers" aria-pressed="false">Номера</button>
     <button type="button" class="chip scope-chip" data-scope="concerts" aria-pressed="false">Концерты</button>
   </div>
-  <div class="filter-row">
-    <div class="search-wrap">
-      <input type="search" id="q" class="search" placeholder="Поиск по номерам, концертам и людям" autocomplete="off" aria-label="Поиск по номерам, концертам и людям" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
-      <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
-      <div id="sugg" class="sugg" role="listbox" aria-label="Подсказки" hidden></div>
+  {% endmacro %}
+  {{ scopes() }}
+  <div class="quick-queries" aria-label="Частые запросы" hidden></div>
+  <dialog id="filter-group" class="catalog-sheet" aria-labelledby="filter-title">
+    <div class="sheet-head"><h2 id="filter-title">Фильтры</h2>
+      <button type="button" id="close-filters" aria-label="Закрыть">×</button>
     </div>
-    {% set pj = [] %}{% for p in people %}{% set proles = [] %}{% for e in p.numbers %}{% for role in e.roles %}{% if role not in proles %}{% set _ = proles.append(role) %}{% endif %}{% endfor %}{% endfor %}{% set _ = pj.append({"n": p.name, "s": p.slug, "r": proles, "c": p.numbers|length}) %}{% endfor %}
-    <script type="application/json" id="people-json">{{ pj|tojson }}</script>
-    {% set cj = [] %}{% for c in concerts %}{% set cimg = c.cover_url or (root + "img/" + c.numbers[0].id + "/card.webp" if c.numbers else "") %}{% set _ = cj.append({"n": c.name, "s": c.slug, "t": c.topic or "", "y": c.season or "", "c": c.numbers|length, "i": cimg}) %}{% endfor %}
-    <script type="application/json" id="concerts-json">{{ cj|tojson }}</script>
-  </div>
-  <details class="filter-group" id="filter-group">
-    <summary><span>Фильтры</span> <span class="filter-n" id="filter-n" hidden></span></summary>
+    <div class="sheet-scroll">
+    {{ scopes() }}
+    <div class="quick-queries" aria-label="Частые запросы" hidden></div>
+    <button class="linkbtn" id="clear-quick" type="button" hidden>Очистить частые запросы</button>
     <div class="filter-row filter-selects">
       {% if ctypes|length > 1 %}
       <label class="sel">Тип концерта
@@ -88,7 +84,7 @@
         </select>
       </label>
       {% endif %}
-      {% if concerts|length > 1 %}
+      {% if concerts %}
       <label class="sel">Концерт
         <select id="f-concert">
           <option value="">Все концерты</option>
@@ -111,8 +107,21 @@
         </select>
       </div>
       {% endif %}
-      <label class="sel">Порядок
-        <select id="sort">
+    </div>
+    <p class="c-hint">После трёх одинаковых поисков или выборов фильтра за день появится быстрая кнопка. Она хранится только в этом браузере до конца дня.</p>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="linkbtn" id="clear-filters">Сбросить</button>
+      <button type="button" class="btn" id="show-results">Показать</button>
+    </div>
+  </dialog>
+  <div class="catalog-tools">
+    <span class="count" id="count" aria-live="polite">Номера · {{ numbers|length }}</span>
+    <div id="number-tools">
+      <label class="catalog-sort">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="M6 20V4m-4 4 4-4 4 4m8-4v16m-4-4 4 4 4-4"/></svg>
+        <span id="sort-name"></span>
+        <select id="sort" aria-label="Порядок номеров">
           <option value="new">Недавно добавленные</option>
           <option value="comments">По обсуждению</option>
           <option value="rating">По оценке</option>
@@ -121,20 +130,29 @@
           <option value="collective">По коллективу</option>
         </select>
       </label>
+      <div class="catalog-view" role="group" aria-label="Размер плиток">
+        <button type="button" data-size="small" title="Мелкие плитки" aria-label="Мелкие плитки" aria-pressed="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">{% for y in [2,9,16] %}{% for x in [2,9,16] %}<rect x="{{ x }}" y="{{ y }}" width="5.6" height="5.6" rx="1"/>{% endfor %}{% endfor %}</svg>
+        </button>
+        <button type="button" data-size="large" title="Крупные плитки" aria-label="Крупные плитки" aria-pressed="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">{% for y in [2,13] %}{% for x in [2,13] %}<rect x="{{ x }}" y="{{ y }}" width="9" height="9" rx="1.5"/>{% endfor %}{% endfor %}</svg>
+        </button>
+      </div>
     </div>
-  </details>
-  <p class="count-row"><span class="count" id="count" aria-live="polite">Номеров: {{ numbers|length }}</span>
-    <button type="button" class="linkbtn" data-reset hidden>Сбросить фильтры</button></p>
+  </div>
+  <button type="button" class="linkbtn" data-reset hidden>Сбросить фильтры</button>
 </section>
 
 <div class="search-res" id="sr" hidden>
   <section class="sr-group" id="sr-people" aria-labelledby="sr-people-h" hidden>
     <h2 class="sr-h" id="sr-people-h">Люди <span class="sr-n" id="sr-people-n"></span></h2>
     <ul class="sr-list" id="sr-people-list"></ul>
+    <button type="button" class="linkbtn sr-all" data-show="people" hidden>Все люди</button>
   </section>
   <section class="sr-group" id="sr-concerts" aria-labelledby="sr-concerts-h" hidden>
     <h2 class="sr-h" id="sr-concerts-h">Концерты <span class="sr-n" id="sr-concerts-n"></span></h2>
     <ul class="sr-list" id="sr-concerts-list"></ul>
+    <button type="button" class="linkbtn sr-all" data-show="concerts" hidden>Все концерты</button>
   </section>
   <p class="sr-empty" id="sr-empty" hidden></p>
 </div>
@@ -166,7 +184,7 @@
 </aside>
 {% endif %}{% endfor %}
 
-<ul class="grid" id="grid">
+<ul class="grid" id="grid" data-size="small">
   {% for n in numbers %}
   <li class="card" data-id="{{ n.id }}" data-concert="{{ n.concert.slug }}" data-season="{{ n.concert.season }}" data-type="{{ n.concert.ctype }}"
       data-direction="{% for d in n.directions %}{{ d.slug }}{% if not loop.last %} {% endif %}{% endfor %}"
@@ -175,7 +193,28 @@
       data-search="{{ ([n.title, n.collective, n.concert.name, n.concert.topic, n.concert.season]
         + n.directions|map(attribute='name')|list
         + n.choreographers + n.performers)|join(' ') }}">
-    {% include "_card.html" %}
+    <a class="card-link" href="{{ root }}n/{{ n.id }}/">
+      <span class="card-cover">
+        <img src="{{ root }}img/{{ n.id }}/card.webp" width="640" height="480" alt="" {% if loop.index <= 4 %}fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async">
+        {% if n.video_obj %}<span class="card-play" aria-hidden="true">▶</span>{% endif %}
+      </span>
+      <span class="card-caption">
+        <span class="card-title">{{ n.title }}</span>
+        <span class="card-sub">{{ n.collective if n.collective and n.collective != n.title else n.concert.name }}</span>
+      </span>
+    </a>
+    {% if n.stat_rating_s or n.stat_comments %}
+    <p class="card-meta">
+      {% if n.stat_rating_s %}<span class="card-rate" title="Оценка зрителей из 30">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m12 2 3.2 6.4 7 1-5.1 5 1.2 7-6.3-3.3-6.3 3.3 1.2-7-5.1-5 7-1z"/></svg>
+        <span class="sr">Оценка из 30</span>{{ n.stat_rating_s }}<span class="card-of" aria-hidden="true">/30</span>
+      </span>{% endif %}
+      {% if n.stat_comments %}<span class="card-com" title="Комментарии">
+        <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 21V7l3-3h14l3 3v8l-3 3H6z"/><path stroke-width="2.4" d="M8 11h0m4 0h0m4 0h0"/></svg>
+        <span class="sr">Комментарии</span>{{ n.stat_comments }}
+      </span>{% endif %}
+    </p>
+    {% endif %}
   </li>
   {% endfor %}
 </ul>
@@ -189,6 +228,23 @@
   <div id="empty-concerts" class="empty-concerts" hidden></div>
   <button type="button" class="btn btn-s" data-reset>Сбросить фильтры</button>
 </div>
+<div class="onboard" id="onboard" hidden>
+  <p class="onboard-line">Ищите номер по названию, коллективу, участнику, постановщику или замыкающему. Войдите через Google, чтобы оценивать, комментировать и собирать плейлисты. <a href="{{ root or './' }}faq/">Как это работает</a></p>
+  <button type="button" class="onboard-x" id="onboard-x">Понятно</button>
+</div>
+
+{% if firebase %}
+<details class="hot-strip" id="hot-strip">
+  <summary><span id="hot-h">Самое обсуждаемое</span></summary>
+  <div class="hot-body" id="hot-body">
+    <ul class="hot-row" id="hot-row"></ul>
+    <p class="hot-more"><a class="linkbtn" href="hot/">Смотреть все</a></p>
+  </div>
+</details>
+{% set hj = {} %}{% for n in numbers %}{% set _ = hj.update({n.id: [n.title, n.collective, n.concert.name]}) %}{% endfor %}
+<script type="application/json" id="hot-json">{{ hj|tojson }}</script>
+{% endif %}
+
 {% endblock %}
 {% block after_main %}
 {% endblock %}

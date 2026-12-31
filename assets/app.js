@@ -189,7 +189,7 @@
 }
 
 function initCatalog() {
-  initHero();
+  if (!window.matchMedia('(max-width: 760px)').matches) initHero();
     var PAGE = 16;   // сколько номеров показываем сразу и сколько добавляет «Показать ещё»
     var cards = Array.prototype.slice.call(grid.children);
     var qInput = document.getElementById("q");
@@ -204,7 +204,7 @@ function initCatalog() {
     var panels = Array.prototype.slice.call(document.querySelectorAll(".concert-panel"));
     var total = cards.length;
     var params = new URLSearchParams(location.search);
-    var state = { q: params.get("q") || "", scope: params.get("scope") || "all", t: params.get("t") || "", y: params.get("y") || "", c: params.get("c") || "", d: params.get("d") || "", s: params.get("s") || "new" };
+    var state = { q: params.get("q") || "", scope: params.get("scope") || "all", t: params.get("t") || "", y: params.get("y") || "", c: params.get("c") || "", d: params.get("d") || "", s: params.get("s") || "concert" };
     if (!/^(new|concert|title|collective|comments|rating)$/.test(state.s)) state.s = "new";
     if (!/^(all|people|numbers|concerts)$/.test(state.scope)) state.scope = "all";
     var shown = PAGE;
@@ -227,7 +227,7 @@ function initCatalog() {
 
     /* Область поиска: подсказки и результаты зависят от того, что ищем */
     var SCOPE_META = {
-      all: { ph: "Поиск по номерам, концертам и людям", aria: "Поиск по номерам, концертам и людям" },
+      all: { ph: "Номер, концерт или имя", aria: "Поиск по номерам, концертам и людям" },
       people: { ph: "Имя, фамилия или ник", aria: "Поиск людей по имени, фамилии или нику" },
       numbers: { ph: "Название номера, коллектив, участник", aria: "Поиск номеров по названию, коллективу или участнику" },
       concerts: { ph: "Название концерта, тема или учебный год", aria: "Поиск концертов по названию, теме или учебному году" }
@@ -294,6 +294,9 @@ function initCatalog() {
       group.hidden = !items.length;
       count.textContent = items.length ? String(items.length) : "";
       while (list.firstChild) list.removeChild(list.firstChild);
+      var showAll = group.querySelector(".sr-all");
+      showAll.hidden = state.scope !== "all" || items.length <= 4;
+      if (!showAll.hidden) items = items.slice(0, 4);
       items.forEach(function (it) {
         var li = document.createElement("li");
         var a = document.createElement("a");
@@ -318,15 +321,126 @@ function initCatalog() {
       });
     }
 
-    /* Группа «Фильтры»: открыта или свёрнута — запоминается в браузере */
-    var group = document.getElementById("filter-group");
-    var KEY = "sg:filters-open";
-    if (group) {
-      var saved = null;
-      try { saved = window.localStorage.getItem(KEY); } catch (e) { }
-      if (saved === "1") group.open = true;
-      group.addEventListener("toggle", function () { try { window.localStorage.setItem(KEY, group.open ? "1" : "0"); } catch (e) { } });
+    /* Два размера обложек. Предпочтение действует только в этом браузере. */
+    var sizes = document.querySelectorAll(".catalog-view button");
+    function setSize(size) {
+      grid.dataset.size = size === "large" ? "large" : "small";
+      sizes.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.size === grid.dataset.size)); });
     }
+    try { setSize(localStorage.getItem("sg:tiles")); } catch (e) { setSize("small"); }
+    sizes.forEach(function (b) {
+      b.addEventListener("click", function () {
+        setSize(b.dataset.size);
+        try { localStorage.setItem("sg:tiles", grid.dataset.size); } catch (e) { }
+      });
+    });
+
+    var group = document.getElementById("filter-group");
+    var showResults = document.getElementById("show-results");
+    var beforeFilters, beforeShown;
+    function openFilters() {
+      clearTimeout(timer);
+      if (qInput.value !== state.q) { state.q = qInput.value; apply(true); }
+      beforeFilters = Object.assign({}, state);
+      beforeShown = shown;
+      drawQuick();
+      group.showModal();
+      group.querySelector(".sheet-scroll").scrollTop = 0;
+    }
+    function cancelFilters() {
+      shown = beforeShown;
+      Object.assign(state, beforeFilters);
+      syncScope();
+      group.close();
+      apply(false, true);
+    }
+    document.getElementById("open-filters").addEventListener("click", openFilters);
+    document.getElementById("close-filters").addEventListener("click", cancelFilters);
+    group.addEventListener("cancel", function (e) { e.preventDefault(); cancelFilters(); });
+    group.addEventListener("click", function (e) {
+      if (e.target !== group) return;
+      var rect = group.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) cancelFilters();
+    });
+    document.getElementById("clear-filters").addEventListener("click", function () {
+      state.t = state.y = state.c = state.d = "";
+      apply(false);
+    });
+    showResults.addEventListener("click", function () {
+      group.close();
+      ["c", "d", "t", "y"].forEach(function (key) {
+        if (state[key] && state[key] !== beforeFilters[key]) remember(key, state[key]);
+      });
+      apply(true);
+      goToResults();
+    });
+    function goToResults() {
+      document.querySelector(".catalog-tools").scrollIntoView({block:"start"});
+    }
+
+    /* Учитываем только подтверждённые запросы и фильтры, по местным календарным дням. */
+    var quickKey = "sg:quick-day";
+    var controls = {c:selConcert, d:selDir, t:selType, y:selSeason};
+    function quickItems() {
+      try {
+        var data = JSON.parse(localStorage.getItem(quickKey));
+        if (data && data.day === new Date().toDateString() && Array.isArray(data.items)) {
+          return data.items.filter(function (x) { return x && typeof x.value === "string" && /^(q|c|d|t|y)$/.test(x.key); });
+        }
+        if (data) localStorage.removeItem(quickKey);
+      } catch (e) { }
+      return [];
+    }
+    function remember(key, value) {
+      value = value.trim().replace(/\s+/g, " ");
+      if (!value || value.length > 150) return;
+      var items = quickItems();
+      var i = items.findIndex(function (x) { return x.key === key && norm(x.value) === norm(value); });
+      var n = i < 0 ? 1 : items.splice(i, 1)[0].n + 1;
+      items.unshift({key:key, value:value, n:n});
+      try { localStorage.setItem(quickKey, JSON.stringify({day:new Date().toDateString(), items:items.slice(0, 100)})); } catch (e) { }
+      drawQuick();
+    }
+    function drawQuick() {
+      var items = quickItems().filter(function (x) { return x.n >= 3; }).sort(function (a,b) { return b.n-a.n; });
+      document.querySelectorAll(".quick-queries").forEach(function (row) {
+        row.textContent = "";
+        items.forEach(function (x) {
+          var label = x.value;
+          if (x.key !== "q") {
+            var control = controls[x.key];
+            var option = control && Array.from(control.options).find(function (o) { return o.value === x.value; });
+            if (!option) return;
+            label = option.dataset.label || option.textContent;
+          }
+          var b = document.createElement("button");
+          b.type = "button"; b.className = "chip"; b.textContent = label;
+          b.addEventListener("click", function () {
+            if (group.open) group.close();
+            state.scope = "all";
+            state.q = state.t = state.c = state.d = state.y = "";
+            state[x.key] = x.value;
+            qInput.value = state.q;
+            syncScope(); apply(true); goToResults();
+          });
+          row.appendChild(b);
+        });
+        row.hidden = !row.children.length;
+      });
+      document.getElementById("clear-quick").hidden = group.querySelector(".quick-queries").hidden;
+    }
+    document.getElementById("clear-quick").addEventListener("click", function () {
+      try { localStorage.removeItem(quickKey); } catch (e) { }
+      drawQuick();
+    });
+    drawQuick();
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) drawQuick(); });
+    function nextDay() {
+      var now = new Date();
+      var midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      setTimeout(function () { drawQuick(); nextDay(); }, midnight - now + 50);
+    }
+    nextDay();
 
     /* Концерты в списке: только выбранного типа и учебного года */
     var concertOpts = selConcert ? Array.prototype.slice.call(selConcert.options).slice(1) : [];
@@ -379,12 +493,11 @@ function initCatalog() {
       apply(true);
     });
 
-    function matches(card) {
+    function passesFilters(card) {
       if (state.t && card.dataset.type !== state.t) return false;
       if (state.y && card.dataset.season !== state.y) return false;
       if (state.c && card.dataset.concert !== state.c) return false;
       if (state.d && card._dirs.indexOf(state.d) === -1) return false;
-      if (state.q && !textHit(card._search, card._tokens, state.q)) return false;
       return true;
     }
 
@@ -406,10 +519,22 @@ function initCatalog() {
 
       var q = state.q;
       var scopeOnly = state.scope === "people" || state.scope === "concerts";
-      var peopleOn = state.scope === "people" || (state.scope === "all" && !!q);
-      var concertsOn = state.scope === "concerts" || (state.scope === "all" && !!q);
+      var peopleOn = state.scope !== "concerts" && state.scope !== "numbers";
+      var concertsOn = state.scope !== "people" && state.scope !== "numbers";
+      var limited = state.t || state.y || state.c || state.d;
+      var eligible = limited ? cards.filter(passesFilters) : [];
+      var ids = new Set(eligible.map(function (card) { return card.dataset.id; }));
+      var concertIds = new Set(eligible.map(function (card) { return card.dataset.concert; }));
       var peopleHits = peopleOn ? (q ? matchPeople(q) : peopleData) : [];
       var concertHits = concertsOn ? (q ? matchConcerts(q) : concertsData) : [];
+      if (limited) {
+        peopleHits = peopleHits.filter(function (p) { return p.ids.some(function (id) { return ids.has(id); }); });
+        // Наличие номеров важно лишь при отборе по направлению.
+        concertHits = concertHits.filter(function (c) {
+          return (!state.t || c.type === state.t) && (!state.y || c.y === state.y)
+            && (!state.c || c.s === state.c) && (!state.d || concertIds.has(c.s));
+        });
+      }
       var numbersOn = state.scope === "all" || state.scope === "numbers";
 
       if (lastSort !== state.s) {
@@ -428,7 +553,7 @@ function initCatalog() {
       }
       var visible = 0, drawn = 0;
       ordered.forEach(function (card) {
-        var ok = matches(card);
+        var ok = passesFilters(card) && (!q || textHit(card._search, card._tokens, q));
         if (ok) visible++;
         var show = ok && drawn < shown;
         if (show) drawn++;
@@ -440,22 +565,17 @@ function initCatalog() {
       var numberHits = numbersOn ? visible : 0;
       var badge = document.getElementById("filter-n");
       if (badge) { badge.hidden = !nSel; badge.textContent = nSel ? String(nSel) : ""; }
-      if (state.scope === "people") count.textContent = q
-        ? (peopleHits.length ? "Найдено: " + peopleText(peopleHits.length) : "Никого не нашлось")
-        : "Людей: " + peopleHits.length;
-      else if (state.scope === "concerts") count.textContent = q
-        ? (concertHits.length ? "Найдено: " + concertText(concertHits.length) : "Концертов не нашлось")
-        : "Концертов: " + concertHits.length;
-      else if (!filtered) count.textContent = "Номеров: " + total;
-      else if (state.scope === "numbers") count.textContent = "Найдено: " + numberHits + " из " + total;
-      else if (!q) count.textContent = "Найдено: " + numberHits + " из " + total;
-      else {
-        var bits = [];
-        if (numberHits) bits.push(numText(numberHits));
-        if (peopleHits.length) bits.push(peopleText(peopleHits.length));
-        if (concertHits.length) bits.push(concertText(concertHits.length));
-        count.textContent = bits.length ? "Найдено: " + bits.join(" · ") : "Ничего не нашлось";
-      }
+      var hits = state.scope === "people" ? peopleHits.length : state.scope === "concerts" ? concertHits.length : numberHits;
+      var label = state.scope === "people" ? "Люди" : state.scope === "concerts" ? "Концерты" : "Номера";
+      count.textContent = label + " · " + hits;
+      document.getElementById("number-tools").hidden = !numbersOn || !numberHits;
+      document.getElementById("sort-name").textContent = {new:"Новые", comments:"Обсуждение", rating:"Оценка", concert:"По программе", title:"А–Я", collective:"Коллектив"}[state.s];
+      var results = numberHits + peopleHits.length + concertHits.length;
+      var onlyConcert = numbersOn && !q && state.c && !numberHits;
+      var amount = state.scope === "people" ? peopleText(hits) : state.scope === "concerts" ? concertText(hits) : numText(hits);
+      showResults.textContent = onlyConcert ? "К концерту" : !results ? "Нет совпадений" :
+        state.scope === "all" ? "Показать результаты" : "Показать " + amount;
+      showResults.disabled = !results && !onlyConcert;
       var left = visible - drawn;
       if (more) {
         more.hidden = !numbersOn || left <= 0;
@@ -464,13 +584,15 @@ function initCatalog() {
       document.body.classList.toggle("is-filtered", !!filtered);
       var resetBtn = document.querySelector(".linkbtn[data-reset]");
       if (resetBtn) resetBtn.hidden = !filtered;
-      empty.hidden = !(numbersOn && visible === 0 && !peopleHits.length && !concertHits.length);
+      empty.hidden = !(numbersOn && visible === 0 && !peopleHits.length && !concertHits.length && (!state.c || q));
       grid.hidden = !(numbersOn && visible > 0);
 
-      /* Люди и концерты: в режиме «Всё» показываем их только при запросе, в своём режиме — и без запроса */
+      /* В общей выдаче без запроса сначала идут номера. При поиске короткие подборки идут перед сеткой. */
       var showPeople = peopleHits.length > 0;
       var showConcerts = concertHits.length > 0;
-      var resultsBlock = scopeOnly || (!!q && (showPeople || showConcerts));
+      var resultsBlock = scopeOnly || showPeople || showConcerts;
+      var anchor = state.scope === "all" && !q ? more.parentNode : document.querySelector(".page-index .filters");
+      if (sr.previousElementSibling !== anchor) anchor.after(sr);
       if (sr) {
         sr.hidden = !resultsBlock;
         fillResults(srPeopleList, srPeople, srPeopleN, peopleHits,
@@ -518,7 +640,7 @@ function initCatalog() {
       if (selType) selType.value = state.t;
       if (selSeason) selSeason.value = state.y;
       if (selDir) { selDir.value = state.d; syncChips(); }
-      if (pushUrl) {
+      if (pushUrl && !group.open) {
         var usp = new URLSearchParams();
         if (state.q) usp.set("q", state.q);
         if (state.scope !== "all") usp.set("scope", state.scope);
@@ -526,7 +648,7 @@ function initCatalog() {
         if (state.y) usp.set("y", state.y);
         if (state.c) usp.set("c", state.c);
         if (state.d) usp.set("d", state.d);
-        if (state.s !== "new") usp.set("s", state.s);
+        if (state.s !== "concert") usp.set("s", state.s);
         var qs = usp.toString();
         try { history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "")); } catch (e) { /* file:// */ }
       }
@@ -553,6 +675,12 @@ function initCatalog() {
         state.scope = v;
         syncScope();
         apply(true);
+      });
+    });
+    document.querySelectorAll(".sr-all").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.scope = btn.dataset.show;
+        syncScope(); apply(true); goToResults();
       });
     });
     if (selType) selType.addEventListener("change", function () { state.t = selType.value; apply(true); });
@@ -618,16 +746,28 @@ function initCatalog() {
 
       function recents() {
         var r = []; try { r = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { }
+        if (!Array.isArray(r)) return [];
         var now = Date.now(); return r.filter(function (x) { return x && x.q && now - x.t < MONTH; });
       }
       function saveRecent(q) {
         q = String(q || "").trim().replace(/\s+/g, " ");
-        if (q.length < 3) return;
+        if (!q) return;
         var r = recents().filter(function (x) { return nrm2(x.q) !== nrm2(q); });
         r.unshift({ q: q, t: Date.now() });
         try { localStorage.setItem(KEY, JSON.stringify(r.slice(0, MAXR))); } catch (e) { }
       }
-      function clearRecents() { try { localStorage.removeItem(KEY); } catch (e) { } }
+      function clearRecents() {
+        try { localStorage.removeItem(KEY); localStorage.removeItem(quickKey); } catch (e) { }
+        drawQuick();
+      }
+      var edited = false;
+      function commitQuery(explicit) {
+        if (!edited && !explicit) return;
+        edited = false;
+        saveRecent(qInput.value);
+        remember("q", qInput.value);
+      }
+      qInput.addEventListener("input", function () { edited = true; });
 
       function score(it, words) {
         var total = 0;
@@ -654,6 +794,8 @@ function initCatalog() {
         nodes[active].scrollIntoView({ block: "nearest" });
       }
       function pick(it) {
+        edited = false;
+        remember(it.concert ? "c" : it.dir ? "d" : "q", it.concert || it.dir || it.label);
         saveRecent(it.label);
         close();
         if (it.href && it.kind !== "Коллектив") { location.href = it.href; return; }
@@ -716,7 +858,7 @@ function initCatalog() {
       function clear() { while (box.firstChild) box.removeChild(box.firstChild); }
       qInput.addEventListener("input", render);
       qInput.addEventListener("focus", render);
-      qInput.addEventListener("blur", function () { saveRecent(qInput.value); setTimeout(close, 120); });
+      qInput.addEventListener("blur", function () { commitQuery(); setTimeout(close, 120); });
       /* Страховка для браузеров, которые при вставке из своего меню или выборе из автоподстановки
          не шлют события: пока поле в фокусе, раз в 0,3 с подхватываем изменение текста сами */
       var poll = null;
@@ -733,7 +875,7 @@ function initCatalog() {
         else if (e.key === "ArrowUp" && open) { setActive(active < 0 ? -1 : active - 1); e.preventDefault(); }
         else if (e.key === "Enter") {
           if (open && active >= 0 && list[active]) { e.preventDefault(); pick(list[active]); }
-          else { saveRecent(qInput.value); close(); }
+          else { commitQuery(true); close(); }
         } else if (e.key === "Escape" && open) { close(); e.stopPropagation(); }
       });
     })();
