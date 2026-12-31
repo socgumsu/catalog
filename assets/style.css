@@ -1967,7 +1967,8 @@ body.is-number-edit .num-more{display:none!important}
 
 /* Каталог: поиск и виды плиток */
 .page-index .hero3{min-height:0}
-.page-index .hero3-in{padding:24px 32px;max-width:760px}
+.page-index .hero3-in{padding:24px 32px 24px 0;max-width:760px}
+.page-index .hero3 .btn:focus-visible{outline-offset:-5px;outline-color:currentColor}
 .page-index .hero3 .site-title{font-size:clamp(28px,3.5vw,44px)}
 .page-index .hero3 .intro-cta{margin-top:16px}
 @media(min-width:761px){
@@ -2022,7 +2023,8 @@ body.is-number-edit .num-more{display:none!important}
 @media (max-width:1000px){.page-index #grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:760px){
   .page-index .hero3{margin-top:14px}
-  .page-index .hero3-in{padding:26px 22px}
+  .page-index .hero3-shade{background:linear-gradient(90deg,var(--night),transparent 22%),linear-gradient(100deg,rgba(9,5,0,.95) 32%,rgba(9,5,0,.3))}
+  .page-index .hero3-in{padding:26px 22px 26px 0}
   .page-index .hero3 .site-title{font-size:clamp(28px,8vw,40px)}
   .page-index .hero3 .intro-cta{margin-top:20px}
   .page-index .head-search{display:none}
