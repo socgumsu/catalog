@@ -189,7 +189,7 @@
 }
 
 function initCatalog() {
-  if (!window.matchMedia('(max-width: 760px)').matches) initHero();
+    initHero();
     var PAGE = 16;   // сколько номеров показываем сразу и сколько добавляет «Показать ещё»
     var cards = Array.prototype.slice.call(grid.children);
     var qInput = document.getElementById("q");
@@ -235,6 +235,7 @@ function initCatalog() {
     var scopeBtns = Array.prototype.slice.call(document.querySelectorAll(".scope-chip"));
     function syncScope() {
       scopeBtns.forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.scope === state.scope ? "true" : "false"); });
+      drawQuick();
       var m = SCOPE_META[state.scope] || SCOPE_META.all;
       qInput.placeholder = m.ph;
       qInput.setAttribute("aria-label", m.aria);
@@ -364,6 +365,7 @@ function initCatalog() {
     });
     document.getElementById("clear-filters").addEventListener("click", function () {
       state.t = state.y = state.c = state.d = "";
+      state.scope = "all"; syncScope();
       apply(false);
     });
     showResults.addEventListener("click", function () {
@@ -378,36 +380,62 @@ function initCatalog() {
       document.querySelector(".catalog-tools").scrollIntoView({block:"start"});
     }
 
-    /* Учитываем только подтверждённые запросы и фильтры, по местным календарным дням. */
-    var quickKey = "sg:quick-day";
+    /* Дни локальные. Номер дня не зависит от перехода на летнее время. */
+    var quickKey = "sg:quick-week";
     var controls = {c:selConcert, d:selDir, t:selType, y:selSeason};
-    function quickItems() {
+    function dayNumber(d) {
+      return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+    }
+    function quickItems(today) {
+      var items = [];
       try {
-        var data = JSON.parse(localStorage.getItem(quickKey));
-        if (data && data.day === new Date().toDateString() && Array.isArray(data.items)) {
-          return data.items.filter(function (x) { return x && typeof x.value === "string" && /^(q|c|d|t|y)$/.test(x.key); });
-        }
-        if (data) localStorage.removeItem(quickKey);
-      } catch (e) { }
-      return [];
+        var raw = localStorage.getItem(quickKey);
+        if (!raw) {
+          var old = JSON.parse(localStorage.getItem("sg:quick-day"));
+          if (old && old.day === new Date().toDateString() && Array.isArray(old.items)) {
+            items = old.items.map(function (x) { return {key:x.key, value:x.value, days:{[today]:x.n}}; });
+          }
+          localStorage.removeItem("sg:quick-day");
+        } else items = JSON.parse(raw);
+        if (!Array.isArray(items)) return [];
+        items = items.filter(function (x) {
+          if (!x || typeof x.value !== "string" || !/^(q|c|d|t|y|scope)$/.test(x.key) || !x.days) return false;
+          if (x.key === "scope" && !Object.hasOwn(SCOPE_META, x.value)) return false;
+          Object.keys(x.days).forEach(function (day) {
+            if (!(day > today-7 && day <= today && Number.isInteger(x.days[day]))) delete x.days[day];
+          });
+          return Object.keys(x.days).length > 0;
+        });
+        if (items.length && JSON.stringify(items) !== raw) localStorage.setItem(quickKey, JSON.stringify(items));
+        if (!items.length && raw) localStorage.removeItem(quickKey);
+      } catch (e) { return []; }
+      return items;
     }
     function remember(key, value) {
       value = value.trim().replace(/\s+/g, " ");
       if (!value || value.length > 150) return;
-      var items = quickItems();
+      var today = dayNumber(new Date()), items = quickItems(today);
       var i = items.findIndex(function (x) { return x.key === key && norm(x.value) === norm(value); });
-      var n = i < 0 ? 1 : items.splice(i, 1)[0].n + 1;
-      items.unshift({key:key, value:value, n:n});
-      try { localStorage.setItem(quickKey, JSON.stringify({day:new Date().toDateString(), items:items.slice(0, 100)})); } catch (e) { }
+      var item = i < 0 ? {key:key, value:value, days:{}} : items.splice(i, 1)[0];
+      item.days[today] = (item.days[today] || 0) + 1;
+      items.unshift(item);
+      try { localStorage.setItem(quickKey, JSON.stringify(items.slice(0, 100))); } catch (e) { }
       drawQuick();
     }
     function drawQuick() {
-      var items = quickItems().filter(function (x) { return x.n >= 3; }).sort(function (a,b) { return b.n-a.n; });
+      var today = dayNumber(new Date());
+      var items = quickItems(today).filter(function (x) {
+        var week = Object.values(x.days).reduce(function (sum, n) { return sum + n; }, 0);
+        return x.days[today] >= 3 || week >= 5;
+      });
       document.querySelectorAll(".quick-queries").forEach(function (row) {
         row.textContent = "";
         items.forEach(function (x) {
           var label = x.value;
-          if (x.key !== "q") {
+          if (x.key === "scope") {
+            if (group.contains(row)) return;
+            label = scopeBtns.find(function (b) { return b.dataset.scope === x.value; }).textContent;
+          } else if (x.key !== "q") {
             var control = controls[x.key];
             var option = control && Array.from(control.options).find(function (o) { return o.value === x.value; });
             if (!option) return;
@@ -415,25 +443,28 @@ function initCatalog() {
           }
           var b = document.createElement("button");
           b.type = "button"; b.className = "chip"; b.textContent = label;
+          if (x.key === "scope") b.setAttribute("aria-pressed", String(state.scope === x.value));
           b.addEventListener("click", function () {
             if (group.open) group.close();
-            state.scope = "all";
-            state.q = state.t = state.c = state.d = state.y = "";
+            if (x.key !== "scope") {
+              state.scope = "all";
+              state.q = state.t = state.c = state.d = state.y = "";
+            }
             state[x.key] = x.value;
             qInput.value = state.q;
+            remember(x.key, x.value);
             syncScope(); apply(true); goToResults();
           });
           row.appendChild(b);
         });
         row.hidden = !row.children.length;
       });
-      document.getElementById("clear-quick").hidden = group.querySelector(".quick-queries").hidden;
+      document.getElementById("clear-quick").hidden = !items.length;
     }
     document.getElementById("clear-quick").addEventListener("click", function () {
       try { localStorage.removeItem(quickKey); } catch (e) { }
       drawQuick();
     });
-    drawQuick();
     document.addEventListener("visibilitychange", function () { if (!document.hidden) drawQuick(); });
     function nextDay() {
       var now = new Date();
@@ -583,7 +614,7 @@ function initCatalog() {
       }
       document.body.classList.toggle("is-filtered", !!filtered);
       var resetBtn = document.querySelector(".linkbtn[data-reset]");
-      if (resetBtn) resetBtn.hidden = !filtered;
+      if (resetBtn) resetBtn.hidden = !filtered && state.scope === "all";
       empty.hidden = !(numbersOn && visible === 0 && !peopleHits.length && !concertHits.length && (!state.c || q));
       grid.hidden = !(numbersOn && visible > 0);
 
@@ -657,6 +688,14 @@ function initCatalog() {
     syncScope();
     qInput.value = state.q;
     sortSel.value = state.s;
+    var jump = document.querySelector(".hero3 a[href='#grid']");
+    if (jump) jump.addEventListener("click", function (event) {
+      if (!grid.hidden) return;
+      event.preventDefault();
+      state.scope = "numbers";
+      state.q = qInput.value = state.t = state.y = state.c = state.d = "";
+      syncScope(); apply(true); goToResults();
+    });
     var timer;
     function applyQuery() {
       clearTimeout(timer);
@@ -671,7 +710,9 @@ function initCatalog() {
     scopeBtns.forEach(function (b) {
       b.addEventListener("click", function () {
         var v = b.getAttribute("data-scope");
-        if (!/^(all|people|numbers|concerts)$/.test(v) || v === state.scope) return;
+        if (!/^(all|people|numbers|concerts)$/.test(v)) return;
+        remember("scope", v);
+        if (v === state.scope) return;
         state.scope = v;
         syncScope();
         apply(true);
@@ -680,6 +721,7 @@ function initCatalog() {
     document.querySelectorAll(".sr-all").forEach(function (btn) {
       btn.addEventListener("click", function () {
         state.scope = btn.dataset.show;
+        remember("scope", state.scope);
         syncScope(); apply(true); goToResults();
       });
     });

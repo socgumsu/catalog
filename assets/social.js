@@ -2362,7 +2362,80 @@
   }
 
   /* «Показать ещё» создаётся общим moreBtn() выше: одинаковый вид, состояние загрузки и aria-label. */
+  /* Выборка по владельцу охватывает и старые лайки, которых может ещё не быть в likesByUser.
+     Тексты читаем постранично, только для видимых комментариев. */
+  function panelLikedComments(panel, uid, info) {
+    var f = fb.f, ids = [], offset = 0, list = [];
+    function loadMore() {
+      if (offset >= ids.length) { draw(); return Promise.resolve(); }
+      var page = ids.slice(offset, offset + USER_PAGE);
+      return f.getDocs(f.query(fcol("comments"), f.where("status", "==", "visible"),
+        f.where(f.documentId(), "in", page))).then(function (snapshot) {
+        var visible = new Map(snapshot.docs.map(function (d) { return [d.id, mapComment(d)]; }));
+        offset += page.length;
+        page.forEach(function (id) { if (visible.has(id)) list.push(visible.get(id)); });
+        if (!visible.size && offset < ids.length) return loadMore();
+        draw();
+      });
+    }
+    function draw() {
+      clear(panel);
+      if (!list.length) {
+        panel.append(emptyState("Пока нет понравившихся комментариев",
+          "Здесь появятся комментарии, которым вы поставите лайк.", null, "♡"));
+        return;
+      }
+      var ul = el("div", { class: "c-list" });
+      list.forEach(function (c) {
+        var href = ROOT + "n/" + encodeURIComponent(c.numberId) + "/#c-" + encodeURIComponent(c.id);
+        ul.append(pcard(c.numberId, [
+          el("p", { class: "c-head" }, numLink(info, c.numberId),
+            el("b", { text: c.authorName || "Зритель" }),
+            el("a", { class: "c-date", href: href, text: tsText(c.createdAt) || "К комментарию" })),
+          el("p", { class: "c-text", text: c.text })]));
+      });
+      panel.append(ul);
+      if (offset < ids.length) panel.append(moreBtn(loadMore, "Показать ещё понравившиеся комментарии"));
+    }
+    return f.getDocs(f.query(fcol("likes"), f.where("uid", "==", uid))).then(function (snapshot) {
+      ids = snapshot.docs.map(function (d) { return d.data(); })
+        .sort(function (a,b) { return tsMs(b.createdAt) - tsMs(a.createdAt); })
+        .map(function (item) { return item.commentId; })
+        .filter(function (id) { return typeof id === "string" && id && !id.includes("/"); });
+      return loadMore();
+    });
+  }
+
   function panelComments(panel, uid, info, self) {
+    if (!self) return panelWrittenComments(panel, uid, info, false);
+    var bar = el("div", { class: "comment-views", role: "group", "aria-label": "Вид комментариев" });
+    var views = [
+      { label: "Мои", load: function (target) { return panelWrittenComments(target, uid, info, true); } },
+      { label: "Понравившиеся", load: function (target) { return panelLikedComments(target, uid, info); } }
+    ];
+    function show(view) {
+      views.forEach(function (item) {
+        item.button.setAttribute("aria-pressed", String(item === view));
+        item.body.hidden = item !== view;
+      });
+      if (view.loaded) return;
+      view.loaded = true;
+      clear(view.body).append(skeletonList(3, "row"));
+      return view.load(view.body).catch(function (e) {
+        view.loaded = false;
+        clear(view.body).append(errorState(errText(e), function () { show(view); }));
+      });
+    }
+    clear(panel).append(bar);
+    views.forEach(function (item) {
+      item.button = el("button", { class: "chip", type: "button", text: item.label, onclick: function () { show(item); } });
+      item.body = el("div", { hidden: true });
+      bar.append(item.button);
+      panel.append(item.body);
+    });
+    return show(views[0]);
+  }
+  function panelWrittenComments(panel, uid, info, self) {
     var all = [], rbn = {}, cursor = 0, done = false, loadErr = "";
     function loadMore() {
       return loadUserCommentsMore(uid, cursor).then(function (p) {

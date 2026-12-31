@@ -3,7 +3,7 @@
 {% block body_class %}page-index{% endblock %}
 {% block main %}
 <section class="hero3">
-  {% if hero_cover %}<img loading="lazy" class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">
+  {% if hero_cover %}<img class="hero3-bg" id="hero-bg" data-hero="{{ hero_cover }}" src="{{ root }}img/{{ hero_cover }}/cover.webp" alt="" fetchpriority="high" decoding="async">
 <script>
 (function () {
   try {
@@ -33,6 +33,18 @@
   </div>
 </section>
 
+{% if firebase %}
+<details class="hot-strip" id="hot-strip">
+  <summary><span id="hot-h">Самое обсуждаемое</span></summary>
+  <div class="hot-body" id="hot-body">
+    <ul class="hot-row" id="hot-row"></ul>
+    <p class="hot-more"><a class="linkbtn" href="hot/">Смотреть все</a></p>
+  </div>
+</details>
+{% set hj = {} %}{% for n in numbers %}{% set _ = hj.update({n.id: [n.title, n.collective, n.concert.name]}) %}{% endfor %}
+<script type="application/json" id="hot-json">{{ hj|tojson }}</script>
+{% endif %}
+
 <div class="filter-row catalog-search">
     <div class="search-wrap">
       <input type="search" id="q" class="search" enterkeyhint="search" placeholder="Поиск по номерам, концертам и людям" autocomplete="off" aria-label="Поиск по номерам, концертам и людям" role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
@@ -49,22 +61,18 @@
     <script type="application/json" id="concerts-json">{{ cj|tojson }}</script>
   </div>
 <section class="filters" aria-label="Поиск и фильтры">
-  {% macro scopes() %}
-  <div class="search-scope" role="group" aria-label="Что ищем">
-    <button type="button" class="chip scope-chip" data-scope="all" aria-pressed="true">Всё</button>
-    <button type="button" class="chip scope-chip" data-scope="people" aria-pressed="false">Люди</button>
-    <button type="button" class="chip scope-chip" data-scope="numbers" aria-pressed="false">Номера</button>
-    <button type="button" class="chip scope-chip" data-scope="concerts" aria-pressed="false">Концерты</button>
-  </div>
-  {% endmacro %}
-  {{ scopes() }}
   <div class="quick-queries" aria-label="Частые запросы" hidden></div>
   <dialog id="filter-group" class="catalog-sheet" aria-labelledby="filter-title">
     <div class="sheet-head"><h2 id="filter-title">Фильтры</h2>
       <button type="button" id="close-filters" aria-label="Закрыть">×</button>
     </div>
     <div class="sheet-scroll">
-    {{ scopes() }}
+      <div class="search-scope" role="group" aria-label="Что ищем">
+        <button type="button" class="chip scope-chip" data-scope="all" aria-pressed="true">Всё</button>
+        <button type="button" class="chip scope-chip" data-scope="people" aria-pressed="false">Люди</button>
+        <button type="button" class="chip scope-chip" data-scope="numbers" aria-pressed="false">Номера</button>
+        <button type="button" class="chip scope-chip" data-scope="concerts" aria-pressed="false">Концерты</button>
+      </div>
     <div class="quick-queries" aria-label="Частые запросы" hidden></div>
     <button class="linkbtn" id="clear-quick" type="button" hidden>Очистить частые запросы</button>
     <div class="filter-row filter-selects">
@@ -108,7 +116,6 @@
       </div>
       {% endif %}
     </div>
-    <p class="c-hint">После трёх одинаковых поисков или выборов фильтра за день появится быстрая кнопка. Она хранится только в этом браузере до конца дня.</p>
     </div>
     <div class="sheet-actions">
       <button type="button" class="linkbtn" id="clear-filters">Сбросить</button>
@@ -232,18 +239,6 @@
   <p class="onboard-line">Ищите номер по названию, коллективу, участнику, постановщику или замыкающему. Войдите через Google, чтобы оценивать, комментировать и собирать плейлисты. <a href="{{ root or './' }}faq/">Как это работает</a></p>
   <button type="button" class="onboard-x" id="onboard-x">Понятно</button>
 </div>
-
-{% if firebase %}
-<details class="hot-strip" id="hot-strip">
-  <summary><span id="hot-h">Самое обсуждаемое</span></summary>
-  <div class="hot-body" id="hot-body">
-    <ul class="hot-row" id="hot-row"></ul>
-    <p class="hot-more"><a class="linkbtn" href="hot/">Смотреть все</a></p>
-  </div>
-</details>
-{% set hj = {} %}{% for n in numbers %}{% set _ = hj.update({n.id: [n.title, n.collective, n.concert.name]}) %}{% endfor %}
-<script type="application/json" id="hot-json">{{ hj|tojson }}</script>
-{% endif %}
 
 {% endblock %}
 {% block after_main %}
